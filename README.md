@@ -2,6 +2,8 @@
 
 **Claude plans. Cheap models write the code. A judge they cannot touch decides.**
 
+![demo: the judge rejects eight hand-made cheats, then a cheap model codes a spec and passes on try 1](assets/demo.gif)
+
 Cheap coding models are fast and nearly free, but they cheat. In our early runs one worker installed a `sys.settrace` hook to skip a failing assert, and another put a fake `shasum` on `PATH`. claude-foreman makes them safe to use: Claude Code acts as the manager and writes job cards with a test that proves the job is done. OpenCode workers do the coding inside a kernel sandbox. A plain shell-script judge re-runs the test in its own clean clone, and the worker never gets to grade itself.
 
 ```
