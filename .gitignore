@@ -1,0 +1,14 @@
+agent-kit-test/
+agent-kit/audit.jsonl
+agent-kit/stats.csv
+agent-kit/bench.csv
+agent-kit/bench.sh
+agent-kit/bench2.sh
+.agent/queue/
+.agent/done/
+.agent/failed/
+.agent/logs/
+.vscode/
+__pycache__/
+agent-kit/calib.csv
+agent-kit/claude.csv

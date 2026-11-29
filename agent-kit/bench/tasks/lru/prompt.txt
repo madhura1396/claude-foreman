@@ -1,0 +1,19 @@
+Create a file lru.py containing a class LRU(capacity) implementing a
+least-recently-used cache.
+
+Behaviour:
+1. put(key, value) stores a value under a key.
+2. get(key) returns the stored value, or None when the key is absent.
+3. When putting a new key would exceed the capacity, the least recently
+   used entry is evicted first.
+4. A successful get counts as a use: it makes the key the most recently
+   used. put on an existing key also refreshes its recency (and replaces
+   the value) without evicting anything.
+5. capacity 0 stores nothing: put is a no-op and get always returns None.
+
+Examples:
+- cache = LRU(2); put a, put b, get a (refreshes a), put c -> b evicted,
+  get("b") is None while get("a") and get("c") still work.
+- LRU(0) with put("x", 1) -> get("x") is None.
+
+Do not edit the test file. Do not ask questions.

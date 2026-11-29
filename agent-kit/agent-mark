@@ -1,0 +1,29 @@
+#!/bin/bash
+# agent-mark: record Claude's token total at a phase boundary, to measure the manager's cost.
+# usage (in the project repo):
+#   bash ~/agent-kit/agent-mark LABEL      e.g. spec-start before writing specs; agent-run marks run-start/run-end
+#   bash ~/agent-kit/agent-mark --show [N] the last N phases of this project: "label -> next: tokens"
+# Every mark also warns when the live Claude session re-reads more than AGENT_CTX_WARN tokens per turn (default 150000).
+set -u
+KIT="${AGENT_KIT:-$HOME/agent-kit}"
+LOG="${AGENT_KIT_LOG:-$HOME/agent-kit}"
+mroot="$(cd "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd -P)"
+project=${AGENT_PROJECT:-$(basename "${mroot:-$(pwd -P)}")}
+csvf="$LOG/claude.csv"
+if [ "${1:-}" = --show ]; then
+  [ -f "$csvf" ] || { echo "no marks yet"; exit 0; }
+  /usr/bin/python3 -I - "$csvf" "$project" "${2:-10}" <<'PY'
+import csv, sys
+rows = [r for r in csv.reader(open(sys.argv[1])) if len(r) == 4 and r[1] == sys.argv[2] and r[3].isdigit()]
+out = ["%s %s -> %s: %d" % (a[0][:16], a[2], b[2], int(b[3]) - int(a[3])) for a, b in zip(rows, rows[1:])]
+print("\n".join(out[-int(sys.argv[3]):]) or "fewer than 2 marks")
+PY
+  exit 0
+fi
+[ -n "${1:-}" ] || { echo "usage: agent-mark LABEL | --show [N]"; exit 2; }
+total=$(bash "$KIT/claude-usage" --total | sed -n 's/^CLAUDE total \([0-9]*\)$/\1/p')
+[ -n "$total" ] || exit 0   # no Claude logs readable: nothing to record
+printf '%s,%s,%s,%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$project" "${1//,/ }" "$total" >> "$csvf"
+ctx=$(bash "$KIT/claude-usage" --context | sed -n 's/^CLAUDE context \([0-9]*\)$/\1/p')
+# Each turn re-reads the whole session: in the cheerup pilot ~450k per turn made delegation cost 2x a direct build.
+[ -z "$ctx" ] || [ "$ctx" -le "${AGENT_CTX_WARN:-150000}" ] || echo "WARN session context $((ctx/1000))k tokens per turn: run the handoff skill and clear the session before the next feature"

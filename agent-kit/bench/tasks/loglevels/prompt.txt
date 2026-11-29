@@ -1,0 +1,30 @@
+Create a file loglevels.py containing a function count(lines).
+
+`lines` is a list of log line strings. A well-formed line looks like
+"2026-01-01 ERROR something went wrong": the first whitespace-separated
+field is a date of the form YYYY-MM-DD (exactly four digits, dash, two
+digits, dash, two digits), the second field is a log level, and the rest
+is an arbitrary message (it may be empty).
+
+count(lines) returns a dict mapping each level (uppercase) to the number
+of well-formed lines seen at that level. Rules:
+
+1. Valid levels are DEBUG, INFO, WARNING, ERROR, CRITICAL.
+2. A level of "WARN" (any case) counts under the key "WARNING".
+3. Levels are case-insensitive: "error", "Error" and "ERROR" all count
+   under the key "ERROR".
+4. Malformed lines are ignored entirely. A line is malformed if it has
+   fewer than two fields, if its first field is not a valid YYYY-MM-DD
+   calendar date (for example "2026-13-99" and "notadate" are invalid),
+   or if its second field is not a valid level (after WARN->WARNING and
+   case normalization). Extra whitespace between fields is fine.
+5. count([]) returns {}.
+
+Examples:
+- count(["2026-01-01 ERROR x", "2026-01-02 INFO y", "2026-01-03 ERROR z"])
+  == {"ERROR": 2, "INFO": 1}
+- count(["2026-01-01 warn w", "2026-01-01 WARNING v"]) == {"WARNING": 2}
+- count(["notadate ERROR x", "2026-01-01", "2026-01-01 VERBOSE x", ""])
+  == {}
+
+Do not edit the test file. Do not ask questions.

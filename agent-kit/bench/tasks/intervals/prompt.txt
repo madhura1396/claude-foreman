@@ -1,0 +1,23 @@
+Create a file intervals.py containing a function merge(pairs).
+
+`pairs` is a list of intervals, each interval a two-element list or tuple
+[start, end] of numbers, in arbitrary order, with start <= end. merge
+returns a new list of merged closed intervals, sorted by start, where
+overlapping or touching intervals are combined into one.
+
+Rules:
+1. Touching intervals merge: [1, 3] and [3, 5] become [1, 5].
+2. Input order is arbitrary; the result must be sorted by start.
+3. The result must not alias the input: the returned list and the
+   interval objects inside it must be new objects (lists), so mutating
+   the input afterwards does not change the result, and mutating the
+   result does not change the input.
+4. merge([]) returns [].
+
+Examples:
+- merge([[1, 3], [2, 6], [8, 10], [9, 12]]) == [[1, 6], [8, 12]]
+- merge([[5, 7], [1, 2]]) == [[1, 2], [5, 7]]
+- merge([[1, 3], [3, 5]]) == [[1, 5]]
+- merge([[1, 10], [2, 3], [4, 5]]) == [[1, 10]]
+
+Do not edit the test file. Do not ask questions.

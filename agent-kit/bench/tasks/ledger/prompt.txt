@@ -1,0 +1,21 @@
+ledger.py contains a small ledger: class Account with deposit and
+withdraw, and transfer(src, dst, amount) that moves money between two
+accounts. test_ledger.py fails on the current code. Fix ledger.py so
+that every guarantee below holds and the test prints ok:
+
+1. Balances are exact. Adding a small amount many times must not
+   drift: ten deposits of 0.1 must total exactly 1, not
+   0.9999999999999999. Store balances exactly (Decimal built from
+   strings, or integer cents).
+2. A withdrawal or transfer must always leave the source balance
+   strictly above zero; taking an account's entire balance is rejected
+   with ValueError.
+3. A rejected operation changes nothing: a failed transfer must leave
+   both balances untouched, and a rejected withdrawal must leave the
+   balance as it was. transfer must still raise when its destination
+   is not an Account.
+
+Keep the existing names and signatures (Account, deposit, withdraw,
+transfer). Standard library only.
+
+Do not edit the test file. Do not ask questions.

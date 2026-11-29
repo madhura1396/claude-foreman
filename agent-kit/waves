@@ -1,0 +1,167 @@
+#!/bin/bash
+# waves: split queued task specs into sequential waves for parallel worker runs.
+# Usage: bash waves <queuedir> [cap]
+#
+# Reads the *.md specs in queuedir in filename order and prints one line per
+# wave: the spec names in that wave (no .md), space separated, in order.
+#
+# A spec may declare:
+#   DEPENDS: name1 name2   spec names, no .md; unknown names are ignored
+#   TOUCHES: path1 path2   files the spec will edit
+#
+# A spec goes in the first wave that is after every wave holding one of its
+# dependencies, has fewer than cap members, and holds no spec sharing a
+# TOUCHES path with it. If no existing wave qualifies a new wave is added.
+# A spec whose dependency is not placed yet waits for a later pass, so
+# placement does not depend on filename order, only on dependencies.
+#
+# Bash 3.2 compatible: no associative arrays.
+
+usage() { echo "usage: bash $0 <queuedir> [cap]" >&2; exit 2; }
+
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+qdir=$1
+cap=${2:-2}
+case $cap in ''|*[!0-9]*) usage ;; esac
+[ "$cap" -ge 1 ] || usage
+[ -d "$qdir" ] || { echo "waves: not a directory: $qdir" >&2; exit 2; }
+
+export LC_ALL=C
+
+shopt -s nullglob
+specs=("$qdir"/*.md)
+shopt -u nullglob
+[ ${#specs[@]} -gt 0 ] || exit 0
+
+# comma-joined list of known spec names, for ignoring unknown dependencies
+known=","
+for f in "${specs[@]}"; do
+  n=${f##*/}; n=${n%.md}
+  known="$known$n,"
+done
+
+# per wave: member names (space separated), member touch paths (space separated)
+wn=()
+wp=()
+
+# is_spec NAME -> 0 if NAME names a spec in the queue
+is_spec() {
+  case ,$known, in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+# wave_of NAME -> echoes index of the wave holding NAME, or nothing
+wave_of() {
+  local w i
+  for w in "${!wn[@]}"; do
+    case " ${wn[$w]} " in *" $1 "*) echo "$w"; return ;; esac
+  done
+  return 1
+}
+
+# members_in WAVE -> count of members (via word split)
+members_in() {
+  local -a m
+  read -ra m <<< "${wn[$1]:-}"
+  echo "${#m[@]}"
+}
+
+# place_spec NAME TOUCHSTR MINWAVE READY
+# scans waves from MINWAVE+1 for room and no touch conflict, else appends.
+place_spec() {
+  local name=$1 touchstr=$2 minwave=$3 ready=$4
+  if [ "$ready" != 1 ]; then return 1; fi
+  local w=$(( minwave + 1 )) p q conflict found
+  found=-1
+  while [ "$w" -lt "${#wn[@]}" ]; do
+    if [ "$(members_in "$w")" -lt "$cap" ]; then
+      conflict=0
+      if [ -n "$touchstr" ]; then
+        for p in $touchstr; do
+          for q in ${wp[$w]:-}; do
+            if [ "$p" = "$q" ]; then conflict=1; break 2; fi
+          done
+        done
+      fi
+      if [ "$conflict" -eq 0 ]; then found=$w; break; fi
+    fi
+    w=$(( w + 1 ))
+  done
+  if [ "$found" -lt 0 ]; then
+    wn+=("$name")
+    wp+=("$touchstr")
+  else
+    if [ -n "${wn[$found]:-}" ]; then
+      wn[$found]="${wn[$found]} $name"
+    else
+      wn[$found]="$name"
+    fi
+    if [ -n "$touchstr" ]; then
+      if [ -n "${wp[$found]:-}" ]; then
+        wp[$found]="${wp[$found]} $touchstr"
+      else
+        wp[$found]="$touchstr"
+      fi
+    fi
+  fi
+  return 0
+}
+
+# field FILE TAG -> global vals (rest of the TAG line, untrimmed)
+field() {
+  local line
+  line=$(grep -m1 -s "^$2:" "$1" || true)
+  vals=${line#"$2":}
+}
+
+total=${#specs[@]}
+placed=0
+
+while [ "$placed" -lt "$total" ]; do
+  progress=0
+  for f in "${specs[@]}"; do
+    name=${f##*/}; name=${name%.md}
+    case "$(wave_of "$name")" in '') ;; *) continue ;; esac
+
+    field "$f" DEPENDS
+    deps=$vals
+    field "$f" TOUCHES
+    touchstr=$vals
+    # normalize: trim and collapse to single spaces
+    read -ra _t <<< "$touchstr"; touchstr="${_t[*]:-}"
+
+    minwave=-1
+    ready=1
+    for d in $deps; do
+      is_spec "$d" || continue          # unknown dependency names are ignored
+      w=$(wave_of "$d")
+      if [ -z "$w" ]; then ready=0; break; fi   # dependency not placed yet
+      if [ "$w" -gt "$minwave" ]; then minwave=$w; fi
+    done
+    if [ "$ready" != 1 ]; then continue; fi
+
+    if place_spec "$name" "$touchstr" "$minwave" "$ready"; then
+      placed=$(( placed + 1 ))
+      progress=1
+    fi
+  done
+  if [ "$progress" -eq 0 ]; then
+    # circular dependencies: nothing can be placed. Fall back to filename
+    # order, ignoring dependencies, so the queue still produces waves.
+    for f in "${specs[@]}"; do
+      name=${f##*/}; name=${name%.md}
+      case "$(wave_of "$name")" in '') ;; *) continue ;; esac
+      field "$f" TOUCHES
+      touchstr=$vals
+      read -ra _t <<< "$touchstr"; touchstr="${_t[*]:-}"
+      if place_spec "$name" "$touchstr" -1 1; then
+        placed=$(( placed + 1 ))
+      fi
+    done
+  fi
+done
+
+for w in "${!wn[@]}"; do
+  echo "${wn[$w]}"
+done
+exit 0

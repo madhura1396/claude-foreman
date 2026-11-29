@@ -1,0 +1,24 @@
+Create a file tokenize.py containing a function tokens(s).
+
+tokens(s) splits the string s into tokens the way a shell would:
+
+1. Tokens are separated by runs of whitespace, but whitespace inside
+   double quotes does not split: 'a "b c" d' -> ["a", "b c", "d"].
+2. Double quotes are stripped from the result. Quotes may appear in the
+   middle of a token: 'ab"cd ef"gh ij' -> ["abcd efgh", "ij"].
+3. Inside double quotes, a backslash escapes a double quote or another
+   backslash: '\"' yields a literal quote character and '\\' yields a
+   literal backslash, and neither terminates the quoted section.
+   A backslash before any other character inside quotes stays as a
+   literal backslash (e.g. \n stays backslash + n).
+4. Outside quotes, backslash has no special meaning and is kept as-is.
+5. An unterminated quote (the string ends while still inside quotes)
+   raises ValueError.
+6. tokens("") and tokens("   ") return [].
+
+Examples:
+- tokens('say "hello world" now') == ["say", "hello world", "now"]
+- tokens('"say \\"hi\\" now"') == ['say "hi" now']
+- tokens('"back\\\\slash"') == ["back\\slash"]
+
+Do not edit the test file. Do not ask questions.

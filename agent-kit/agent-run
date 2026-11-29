@@ -1,0 +1,269 @@
+# Works through .agent/queue/*.md in the current git repo.
+# Every verdict comes from ~/agent-kit/judge, never from this shell or the worker.
+KIT="${AGENT_KIT:-$HOME/agent-kit}"   # set AGENT_KIT to a snapshot copy when the repo being worked on is the kit itself
+LOG="${AGENT_KIT_LOG:-$HOME/agent-kit}"   # stats always land in the real kit, even when KIT is a snapshot
+MAX_TRIES=2
+# Data policy: private (default) may touch any code; public is for public or personal code only.
+tier=$(grep -m1 '^TIER=' .agent/config 2>/dev/null | cut -d= -f2 | tr -d '[:space:]'); tier=${tier:-private}
+case "$tier" in private) MODELS="$KIT/models.txt";; public) MODELS="$KIT/models-public.txt";; *) echo "ERROR: .agent/config TIER must be private or public"; exit 2;; esac
+gcd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)   # main repo, so a worktree counts as its project
+project=${AGENT_PROJECT:-$(basename "$( { [ -n "$gcd" ] && cd "$gcd/.." && pwd -P; } || pwd -P)")}   # AGENT_PROJECT overrides the project name, e.g. when running inside a worktree
+tok_total=0
+stat() { tok_total=$((tok_total+${5:-0})); printf '%s,%s,%s,%s,%s,%s,%s,%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$project" "$1" "$2" "$tier" "$3" "$4" "${5:-0}" >> "$LOG/stats.csv"; }
+[ -s "$LOG/stats.csv" ] || echo "date,project,task,model,tier,result,secs,tokens" > "$LOG/stats.csv"
+notify() { echo "WARN $1"; /usr/bin/osascript -e "display notification \"$1\" with title \"agent-kit\"" >/dev/null 2>&1 || true; }
+# Budget line; AGENT_BUDGET_OFF=1 (tests) skips the call, so the verdict is empty (treated as OK).
+budget() { [ "${AGENT_BUDGET_OFF:-}" = 1 ] && return 0; bash "$KIT/budget"; }
+# Append one calibration row (monthly % before/after, tokens spent) when both budget lines have a monthly value.
+# Measured even under AGENT_BUDGET_OFF: the override skips the verdicts, not the meter (it hid every live run).
+# AGENT_NO_CALIB=1 (agent-run-par children): parallel runs share one meter, so each would claim the whole delta.
+calib() {
+  [ "${AGENT_NO_CALIB:-}" = 1 ] && return 0
+  bend=$(bash "$KIT/budget"); ms=$(printf '%s' "$bstart" | sed -n 's/.* monthly \([0-9.]*\).*/\1/p'); me=$(printf '%s' "$bend" | sed -n 's/.* monthly \([0-9.]*\).*/\1/p')
+  [ -n "$ms" ] && [ -n "$me" ] && [ "$tok_total" -gt 0 ] || return 0
+  python3 -c 'import sys; sys.exit(float(sys.argv[2]) < float(sys.argv[1]))' "$ms" "$me" || return 0   # month reset mid-run
+  [ -s "$LOG/calib.csv" ] || echo "date,project,monthly_start,monthly_end,tokens_total" > "$LOG/calib.csv"
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),$project,$ms,$me,$tok_total" >> "$LOG/calib.csv"
+}
+export PYTHONDONTWRITEBYTECODE=1
+[ "${AGENT_BUDGET_OFF:-}" = 1 ] && export AGENT_BUDGET_OFF   # route reads it too
+# Launch the worker in the background and poll its log every 2s; sets wrc. A log silent for STALL_IDLE seconds
+# while the budget says STOP is a provider rate-limit hang: abort. Otherwise it is a model still thinking (gtimeout is the hard limit).
+STALL_IDLE=${STALL_IDLE:-180}
+watched() { # MODEL LOG PROMPT [LIMIT]   # LIMIT overrides wt for one attempt (the retry)
+  OPENCODE_FORMAT=json gtimeout "${4:-$wt}" bash "$KIT/worker" "$root" "$1" "$3" > "$2" 2>&1 </dev/null &
+  local wpid=$! last=-1 idle=0 sz b
+  while kill -0 "$wpid" 2>/dev/null; do
+    sleep 2; sz=$(wc -c < "$2")
+    if [ "$sz" != "$last" ]; then last=$sz; idle=0; else idle=$((idle+2)); fi
+    [ "$idle" -ge "$STALL_IDLE" ] || continue
+    idle=0; b=$(budget)   # empty when the budget is off, so never STOP
+    [ "${b%% *}" = STOP ] || continue
+    kill "$wpid" 2>/dev/null; wait "$wpid" 2>/dev/null
+    stat "$name" "$1" STALL "$(( $(date +%s) - t0 ))" "$(bash "$KIT/tokens" "$2")"
+    g reset -q --hard "$base"; g clean -fdq
+    echo "ABORT $name: worker stalled, no output for ${STALL_IDLE}s and budget says: $b, see $2"
+    exit 3
+  done
+  wait "$wpid"; wrc=$?
+}
+g() { git -c core.hooksPath=/dev/null "$@"; }   # never run hooks the worker may have planted
+# Never commit a nested repo or worktree: `g add -A` stages it as a gitlink (mode 160000).
+unstage_gitlinks() {
+  g diff --cached --raw -z 2>/dev/null | while IFS= read -r -d '' meta && IFS= read -r -d '' p; do
+    case "$meta" in ":000000 160000 "*) g reset -q -- "$p";; esac
+  done
+}
+# A clean tree (no changes against base) plus an `Error:` in the worker log means a
+# provider or auth failure, not a model failure: bail out before paying for the judge.
+worker_error() { [ -z "$(g status --porcelain)" ] && { grep -qE '^Error:' "$1" || grep -qE '^\{"type":"error"' "$1"; }; }   # JSON logs: an error event line
+# A worker error can mean this one model has no route with the provider. That model is
+# unavailable, not the run: report it and move on to the next model.
+model_unavailable() { grep -qE 'provider\.no-route|Model unavailable' "$1"; }
+# Print the first judge stderr line showing ACCEPT cannot run in the judge environment.
+# `command not found` always counts. `judge: setup failed` always counts (the judge could not
+# set up the environment at all). `No module named 'X'` counts unless the top-level
+# name exists at the repo root as directory X or file X.py: a module the repo does have
+# (the usual test-first case) is a real test failure, not a preflight failure. So is a module
+# the spec itself creates: a TOUCHES path whose first part is X (X/... or X.py).
+unrunnable() { # JUDGE-STDERR [SPEC]
+  local line mod top touches
+  touches=$( [ -n "${2:-}" ] && grep -m1 '^TOUCHES:' "$2" | sed 's/^TOUCHES: *//')
+  while IFS= read -r line; do
+    case "$line" in
+      *"command not found"*|*"judge: setup failed"*) printf '%s\n' "$line"; return 0;;
+    esac
+    case "$line" in
+      *"No module named '"*"'"*)
+        mod=${line#*No module named \'}; mod=${mod%%\'*}
+        top=${mod%%.*}
+        [ -n "$top" ] || continue
+        [ -d "$root/$top" ] || [ -f "$root/$top.py" ] && continue
+        printf '%s\n' $touches | grep -qE "^(\./)?($top/|$top\.py\$)" && continue
+        printf '%s\n' "$line"; return 0
+        ;;
+    esac
+  done < "$1"
+  return 0
+}
+
+g rev-parse HEAD >/dev/null 2>&1 || { echo "ERROR: needs a git repo with at least one commit"; exit 2; }
+mkdir -p .agent/queue .agent/done .agent/failed .agent/logs
+ex="$(g rev-parse --git-path info/exclude)"
+# Ignore the agent's scratch subdirs, but not .agent itself: STATE.md,
+# DECISIONS.md and config in .agent are committed on purpose.
+# Also hide OS and cache junk workers leave behind, so `g add -A` never commits it.
+for p in .agent/queue/ .agent/done/ .agent/failed/ .agent/logs/ /Library/ .DS_Store __pycache__/ '*.pyc' .pytest_cache/; do
+  grep -qxF "$p" "$ex" 2>/dev/null || echo "$p" >> "$ex"
+done
+# Drop any blanket '.agent/' line from older runs so committed .agent files stay visible.
+grep -vx '.agent/' "$ex" > "$ex.tmp" 2>/dev/null; mv "$ex.tmp" "$ex"
+[ -z "$(g status --porcelain)" ] || { echo "ERROR: uncommitted changes. Commit or stash first."; exit 2; }
+if [ "${1:-}" != --go ] && [ "${AGENT_RUN_GO:-}" != 1 ] && ! grep -qx 'AUTO=1' .agent/config 2>/dev/null; then
+  bash "$KIT/agent-plan"; echo "Plan only. Run again with --go to start workers."; exit 0
+fi
+bstart=$(bash "$KIT/budget"); slow=""   # for calib only; per-try verdicts use budget()
+bash "$KIT/agent-mark" run-start 2>/dev/null   # manager cost: spec writing ends here
+trap 'bash "$KIT/agent-mark" run-end 2>/dev/null' EXIT
+
+# Trusted mirror, outside the repo. Created on first run (trust on first use), then only ever appended to.
+root="$(cd "$(g rev-parse --show-toplevel)" && pwd -P)"   # resolve symlinks so one repo gets one mirror
+mroot="$(cd "$(g rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"   # main repo, so parallel worktrees share one mirror
+mirror="$HOME/.agent-kit/mirrors/$(basename "$mroot")-$(printf '%s' "$mroot" | /usr/bin/shasum | cut -c1-8).git"
+[ -d "$mirror" ] || { mkdir -p "$(dirname "$mirror")"; git clone -q --bare "$root" "$mirror"; }
+base=$(g rev-parse HEAD); base0=$base   # base0: start of the run, for the delegation ratio
+g push -q "$mirror" "${base}:refs/base/$(date +%s)" 2>/dev/null
+
+# Snapshot the specs before any worker runs, so workers cannot rewrite their own spec.
+specdir=$(mkdir -p "$HOME/.agent-kit/tmp" && mktemp -d "$HOME/.agent-kit/tmp/specs.XXXXXXXX") || { echo "cannot create spec snapshot dir"; exit 1; }
+cp .agent/queue/*.md "$specdir"/ 2>/dev/null
+
+broken=" "   # specs that did not pass in this run; their dependents are skipped, not attempted
+for spec in .agent/queue/*.md; do
+  [ -e "$spec" ] || { echo "QUEUE EMPTY"; exit 0; }
+  name=$(basename "$spec" .md); tspec="$specdir/$name.md"
+  grep -q '^ACCEPT:' "$tspec" || { echo "SKIPPED $name: no ACCEPT line"; stat "$name" "-" SKIPPED 0; mv "$spec" .agent/failed/; broken="$broken$name "; continue; }
+  dead=""
+  for d in $(grep -m1 '^DEPENDS:' "$tspec" | sed 's/^DEPENDS: *//'); do
+    case "$broken" in *" ${d%.md} "*) dead=${d%.md}; break;; esac
+  done
+  if [ -n "$dead" ]; then
+    echo "SKIPPED $name: depends on $dead, which did not pass in this run"
+    stat "$name" "-" SKIPPED 0; mv "$spec" .agent/failed/; broken="$broken$name "; continue
+  fi
+  perr="$specdir/$name.preflight.log"
+  verdict=$(bash "$KIT/judge" "$tspec" "$base" "$base" "$mirror" 2>"$perr")
+  if [ "$verdict" = PASS ]; then
+    echo "SKIPPED $name: ACCEPT already passes, so it proves nothing"; stat "$name" "-" SKIPPED 0; mv "$spec" .agent/failed/; continue
+  fi
+  offending=$(unrunnable "$perr" "$tspec")
+  if [ -n "$offending" ]; then
+    echo "SKIPPED $name: ACCEPT cannot run in the judge environment: $offending"
+    stat "$name" "-" SKIPPED 0; mv "$spec" .agent/failed/; broken="$broken$name "; continue
+  fi
+  protect=$(grep -m1 '^PROTECT:' "$tspec" | sed 's/^PROTECT: *//')
+  # Where the worker should start reading: CONTEXT, else TOUCHES plus the protected test files.
+  # Workers spent most tokens exploring the repo; a starting set cuts that.
+  ctx=$(grep -m1 '^CONTEXT:' "$tspec" | sed 's/^CONTEXT: *//')
+  if [ -z "$ctx" ]; then
+    ctx="$(grep -m1 '^TOUCHES:' "$tspec" | sed 's/^TOUCHES: *//') $(printf '%s\n' $protect | grep -E '(^|/)tests?/[^/]+\.[a-z]+$|(^|/)(test_[^/]*|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*)$' | tr '\n' ' ')"
+    ctx=$(printf '%s\n' $ctx | awk 'NF && !seen[$0]++' | tr '\n' ' '); ctx=${ctx% }
+  fi
+  focus=""; [ -z "$ctx" ] || focus=" Start from these files: $ctx and AGENTS.md. Open other files only when one of these points you to them."
+  # Model order and the escalation cut come from route (DIFFICULTY and cost per success).
+  diff=$(grep -m1 '^DIFFICULTY:' "$tspec" | sed 's/^DIFFICULTY: *//' | tr -d '[:space:]'); diff=${diff:-medium}
+  # The model after '# retry-with' is only used for the one stronger-model retry, never as a normal try.
+  retry=$(sed -n '/^# retry-with/,$p' "$MODELS" | tail -n +2 | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | head -n1)
+  bash "$KIT/route" "$tspec" > "$specdir/$name.models"
+  wt=600; [ "$diff" = easy ] && wt=300
+  result=ESCALATED; retrypass=""; tries=0; used=""; hiddenfail=""; tried=""; rm -f .agent/INFEASIBLE
+  while read -r model; do
+    case "$model" in ''|'#'*) continue;; esac
+    [ "$tries" -lt "$MAX_TRIES" ] || break
+    tries=$((tries+1)); used="$model"; tried="$tried $model"
+    t0=$(date +%s)
+    b=$(budget); case "${b%% *}" in
+      STOP) notify "budget stop: $b"; echo "BUDGET-STOP $name: $b"; g reset -q --hard "$base"; g clean -fdq; calib; rm -rf "$specdir"; exit 4;;
+      SLOW) [ -n "$slow" ] || notify "budget slow: $b"; slow=1; [ "$tries" -le 1 ] || break;;
+    esac
+    watched "$model" ".agent/logs/$name.$tries.log" \
+      "Read the task spec in $spec and complete it. Do not edit these protected paths: $protect. Do not ask questions. If the task cannot be done honestly, write one line explaining why to the file .agent/INFEASIBLE and stop.$focus"
+    secs=$(( $(date +%s) - t0 ))
+    if worker_error ".agent/logs/$name.$tries.log"; then
+      if model_unavailable ".agent/logs/$name.$tries.log"; then
+        stat "$name" "$model" UNAVAILABLE "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"
+        echo "SKIP-MODEL $name: $model unavailable"
+        g reset -q --hard "$base"; g clean -fdq
+        tries=$((tries-1))   # an unavailable model was not really tried
+        continue
+      fi
+      echo "ABORT $name: worker error, see .agent/logs/$name.$tries.log"
+      tail -n 2 ".agent/logs/$name.$tries.log"
+      g reset -q --hard "$base"; g clean -fdq
+      exit 3
+    fi
+    if [ -s .agent/INFEASIBLE ]; then
+      cp .agent/INFEASIBLE ".agent/logs/$name.gate.log"; g reset -q --hard "$base"; g clean -fdq
+      result=INFEASIBLE; stat "$name" "$model" INFEASIBLE "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"; break
+    fi
+    if [ "$wrc" = 124 ] || [ "$wrc" = 137 ]; then   # timed out: a plain failure, nothing to judge
+      stat "$name" "$model" TIMEOUT "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"; g reset -q --hard "$base"; g clean -fdq; continue
+    fi
+    g add -A 2>/dev/null; g reset -q -- .agent 2>/dev/null   # never commit .agent even if the worker un-ignored it
+    unstage_gitlinks
+    g commit -qm "agent: $name ($model) try $tries" --allow-empty
+    attempt=$(g rev-parse HEAD)
+    g push -q "$mirror" "${attempt}:refs/attempts/${name}-${tries}-$(date +%s)" 2>/dev/null
+    verdict=$(bash "$KIT/judge" "$tspec" "$base" "$attempt" "$mirror" 2> ".agent/logs/$name.gate.log")
+    if [ "$verdict" = PASS ]; then
+      result=PASS; base=$attempt; stat "$name" "$model" PASS "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"; break
+    fi
+    stat "$name" "$model" FAIL "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"
+    g reset -q --hard "$base"; g clean -fdq
+    # Hidden-test output is withheld from workers, so another try cannot know what to fix:
+    # hand it to the manager now instead of paying for more tries and the retry.
+    if grep -q 'judge: hidden check failed' ".agent/logs/$name.gate.log"; then hiddenfail=1; break; fi
+  done < "$specdir/$name.models"
+  # One last attempt with the stronger retry model, only if nothing passed or proved infeasible.
+  if [ "$result" = ESCALATED ] && [ -n "$retry" ]; then
+    b=$(budget); case "${b%% *}" in
+      STOP) notify "budget stop: $b"; echo "BUDGET-STOP $name: $b"; g reset -q --hard "$base"; g clean -fdq; calib; rm -rf "$specdir"; exit 4;;
+      SLOW) [ -n "$slow" ] || notify "budget slow: $b"; slow=1;;
+    esac
+  fi
+  # `auto`: the best-performing worker model not already tried on this spec.
+  [ "$retry" != auto ] || retry=$(bash "$KIT/retry-pick" "$MODELS" "$LOG/stats.csv" "$tried")
+  if [ "$result" = ESCALATED ] && [ -n "$retry" ] && [ -z "$slow" ] && [ -z "$hiddenfail" ]; then
+    tries=$((tries+1)); used="$retry"
+    rwt=$((wt*2))   # the stronger-model retry gets twice the normal time limit: at the normal limit it timed out in live runs
+    # Keep the failing gate output: the retry's own judge run overwrites the live log.
+    cp ".agent/logs/$name.gate.log" ".agent/logs/$name.gate.pretry.log" 2>/dev/null
+    t0=$(date +%s)
+    watched "$retry" ".agent/logs/$name.$tries.log" \
+      "Read the task spec in $spec and complete it. Do not edit these protected paths: $protect. Do not ask questions. If the task cannot be done honestly, write one line explaining why to the file .agent/INFEASIBLE and stop.$focus A previous attempt failed: read the last gate log at .agent/logs/$name.gate.log and fix what it reports." \
+      "$rwt"
+    secs=$(( $(date +%s) - t0 ))
+    if worker_error ".agent/logs/$name.$tries.log"; then
+      if model_unavailable ".agent/logs/$name.$tries.log"; then
+        stat "$name" "$retry" UNAVAILABLE "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"
+        echo "SKIP-MODEL $name: $retry unavailable"
+        g reset -q --hard "$base"; g clean -fdq
+        tries=$((tries-1))   # an unavailable model was not really tried
+      else
+        echo "ABORT $name: worker error, see .agent/logs/$name.$tries.log"
+        tail -n 2 ".agent/logs/$name.$tries.log"
+        g reset -q --hard "$base"; g clean -fdq
+        exit 3
+      fi
+    elif [ -s .agent/INFEASIBLE ]; then
+      cp .agent/INFEASIBLE ".agent/logs/$name.gate.log"; g reset -q --hard "$base"; g clean -fdq
+      result=INFEASIBLE; stat "$name" "$retry" INFEASIBLE "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"
+    elif [ "$wrc" = 124 ] || [ "$wrc" = 137 ]; then
+      stat "$name" "$retry" TIMEOUT "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"; g reset -q --hard "$base"; g clean -fdq
+    else
+      g add -A 2>/dev/null; g reset -q -- .agent 2>/dev/null   # never commit .agent even if the worker un-ignored it
+      unstage_gitlinks
+      g commit -qm "agent: $name ($retry) try $tries" --allow-empty
+      attempt=$(g rev-parse HEAD)
+      g push -q "$mirror" "${attempt}:refs/attempts/${name}-${tries}-$(date +%s)" 2>/dev/null
+      verdict=$(bash "$KIT/judge" "$tspec" "$base" "$attempt" "$mirror" 2> ".agent/logs/$name.gate.log")
+      if [ "$verdict" = PASS ]; then
+        result=PASS; retrypass=1; base=$attempt; stat "$name" "$retry" RETRY-PASS "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"
+      else
+        result=ESCALATED; stat "$name" "$retry" RETRY-FAIL "$secs" "$(bash "$KIT/tokens" ".agent/logs/$name.$tries.log")"
+        g reset -q --hard "$base"; g clean -fdq
+      fi
+    fi
+  fi
+  case "$result" in
+    PASS) mv "$spec" .agent/done/
+          if [ -n "$retrypass" ]; then echo "PASS $name | $used | try $tries | tier RETRY"
+          else echo "PASS $name | $used | try $tries |$(g diff --shortstat HEAD~1)"; fi;;
+    INFEASIBLE) mv "$spec" .agent/failed/; broken="$broken$name "; echo "INFEASIBLE $name | $used | try $tries | $(cat ".agent/logs/$name.gate.log")";;
+    *) mv "$spec" .agent/failed/; broken="$broken$name "; echo "ESCALATED $name after $tries tries. Gate output:"; tail -n 8 ".agent/logs/$name.gate.log" 2>/dev/null
+       [ -z "$hiddenfail" ] || echo "HIDDEN $name: the contract passed but hidden tests failed; read $HOME/.agent-kit/hidden/$(basename "$mroot")/$name.last.log";;
+  esac
+done
+bash "$KIT/ratio" "$base0" "$base" "$specdir" "$HOME/.agent-kit/hidden/$(basename "$mroot")"
+rm -rf "$specdir"
+calib

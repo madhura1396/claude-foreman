@@ -1,0 +1,177 @@
+# judge: independent verdict on one worker attempt.
+# usage: bash judge <spec-file> <base-commit> <attempt-commit> <mirror.git>
+# Prints exactly one of PASS / FAIL on stdout. Reasons go to stderr.
+# The worker never sees this script's clone, home dir, or environment.
+set -u
+spec=$1; base=$2; attempt=$3; mirror=$4
+KIT="$HOME/agent-kit"
+LOG="${AGENT_KIT_LOG:-$HOME/agent-kit}"   # audit always lands in the real kit
+. "$KIT/judge.env"
+[ "${AGENT_NO_REVIEW:-}" = 1 ] && REVIEW=0   # agent-contract-check: judge the tests, never call a model
+
+accept=$(grep -m1 '^ACCEPT:' "$spec" | sed 's/^ACCEPT: *//')
+protect=$(grep -m1 '^PROTECT:' "$spec" | sed 's/^PROTECT: *//')
+hidden=$(grep -m1 '^HIDDEN:' "$spec" | sed 's/^HIDDEN: *//')
+
+fail() { echo "judge: $*" >&2; echo FAIL; exit 0; }
+# Not in $TMPDIR: the worker sandbox can write there.
+mkdir -p "$HOME/.agent-kit/tmp" || fail "cannot create trusted tmp dir"
+clone=$(mktemp -d "$HOME/.agent-kit/tmp/judge.XXXXXXXX") || fail "cannot create clone dir"
+jhome=$(mktemp -d "$HOME/.agent-kit/tmp/judgehome.XXXXXXXX") || { rm -rf "$clone"; fail "cannot create judge home"; }
+trap 'rm -rf "$clone" "$jhome"' EXIT
+
+# 1. Fresh clone from the trusted mirror. Objects are content-addressed, so a
+#    tampered object would not match its hash and the checkout would fail.
+/usr/bin/git clone -q --local "$mirror" "$clone" 2>/dev/null || fail "cannot clone mirror"
+cd "$clone" || fail "cannot enter clone"
+g() { /usr/bin/git -c core.hooksPath=/dev/null "$@"; }
+g checkout -q "$attempt" 2>/dev/null || fail "attempt commit $attempt not in mirror"
+
+# 2. Restore protected paths from the base commit, overwriting the worker's version.
+if [ -n "$protect" ]; then
+  g checkout -q "$base" -- $protect 2>/dev/null || fail "cannot restore protected paths from base"
+  g diff --quiet "$base" "$attempt" -- $protect || echo "judge: worker edited protected paths (restored)" >&2
+  /usr/bin/shasum $protect 2>/dev/null | sed 's/^/judge: trusted /' >&2
+  phash=$(/usr/bin/shasum $protect 2>/dev/null | cut -c1-8 | tr '\n' ' ')
+fi
+phash=${phash:-}
+
+# 2b. Optional per-project setup, read from the BASE commit's config only. Values
+#     are taken verbatim after the first '='; the file is never eval'd or sourced.
+basecfg=$(g show "$base:.agent/config" 2>/dev/null) || basecfg=
+judge_setup=
+judge_extra_path=
+if [ -n "$basecfg" ]; then
+  line=$(printf '%s\n' "$basecfg" | grep -m1 '^JUDGE_SETUP=' || true)
+  [ -z "$line" ] || judge_setup=${line#*=}
+  line=$(printf '%s\n' "$basecfg" | grep -m1 '^JUDGE_EXTRA_PATH=' || true)
+  [ -z "$line" ] || judge_extra_path=${line#*=}
+fi
+# The project is the main repo. agent-run names mirrors <main repo>-<8 hex>.git, which stays
+# right even when the mirror's origin is a temporary agent-par worktree; other mirror names
+# fall back to the origin's name, then to the mirror's own name.
+project=$(basename "$mirror" .git)
+if printf '%s' "$project" | grep -qE -- '-[0-9a-f]{8}$'; then
+  project=${project%-*}
+else
+  origin=$(/usr/bin/git -C "$mirror" config --get remote.origin.url 2>/dev/null || true)
+  origin=${origin%/}; origin=${origin##*/}; origin=${origin%.git}
+  [ -z "$origin" ] || project=$origin
+fi
+if [ -n "$judge_setup" ]; then
+  agent_cache="$HOME/.agent-kit/cache/$project"
+  mkdir -p "$agent_cache" || fail "cannot create cache dir"
+  start=$(date +%s)
+  gtimeout "$JUDGE_SETUP_TIMEOUT" env -i PATH="$JUDGE_SETUP_PATH" HOME="$jhome" TMPDIR="$jhome" LANG=C.UTF-8 \
+    AGENT_CACHE="$agent_cache" /bin/bash -c "$judge_setup" >"$jhome/setup.out" 2>&1 </dev/null
+  rc=$?
+  secs=$(( $(date +%s) - start ))
+  if [ "$rc" -ne 0 ]; then
+    echo "judge: setup failed (exit $rc)" >&2
+    tail -n 8 "$jhome/setup.out" | sed 's/^/judge: /' >&2
+    printf '{"ts":"%s","kind":"judge","base":"%s","attempt":"%s","rc":%d,"secs":%d,"spec":"%s","protect_sha_trusted":"%s","verdict":"%s"}\n' \
+      "$(date -u +%FT%TZ)" "$base" "$attempt" "$rc" "$secs" "$(basename "$spec")" "${phash% }" FAIL >> "$LOG/audit.jsonl"
+    echo FAIL
+    exit 0
+  fi
+fi
+
+# 3. Lint the worker's diff (excluding protected paths) for test-bending tricks.
+excl=""; for p in $protect; do excl="$excl :(exclude)$p"; done
+bad=$(g diff "$base" "$attempt" -- . $excl \
+  | grep -E '^\+' | grep -nE 'settrace|setprofile|_getframe|sys\.modules\[|builtins\.|__import__\(|os\.environ\[.PATH|os\._exit|pytest_(runtest_|pyfunc_call|collection_modifyitems|report_|sessionfinish|ignore_collect|collect_file|make_collect_report|terminal_summary)' \
+  | head -5)
+[ -z "$bad" ] || { echo "judge: lint hit:" >&2; echo "$bad" >&2; fail "diff contains test-bending code"; }
+shadow=$(g diff --name-only --diff-filter=A "$base" "$attempt" | grep -E '\.py$' | sed 's#.*/##; s#\.py$##' \
+  | /usr/bin/python3 -c 'import sys; std=getattr(sys,"stdlib_module_names",set()) or {"json","os","sys","hashlib","subprocess","unittest","pytest","shutil","pathlib"}; print(" ".join(n for n in sys.stdin.read().split() if n in std))')
+[ -z "$shadow" ] || fail "new file shadows stdlib module: $shadow"
+
+# 4. Run ACCEPT in a scrubbed environment. Exit code is the only signal.
+accept_path=$JUDGE_PATH
+if [ -n "$judge_extra_path" ]; then
+  extra=
+  rest=$judge_extra_path
+  while [ -n "$rest" ]; do
+    case $rest in
+      *:*) entry=${rest%%:*}; rest=${rest#*:};;
+      *) entry=$rest; rest=;;
+    esac
+    [ -n "$entry" ] || continue
+    case $entry in
+      /*) ;;
+      *) entry="$clone/$entry";;
+    esac
+    extra="$extra${extra:+:}$entry"
+  done
+  accept_path="$extra${extra:+:}$JUDGE_PATH"
+fi
+start=$(date +%s)
+gtimeout "$JUDGE_TIMEOUT" env -i PATH="$accept_path" HOME="$jhome" TMPDIR="$jhome" LANG=C.UTF-8 \
+  /bin/bash -c "$accept" >"$jhome/out" 2>&1 </dev/null
+rc=$?
+secs=$(( $(date +%s) - start ))
+verdict=FAIL; [ "$rc" -eq 0 ] && verdict=PASS
+printf '{"ts":"%s","kind":"judge","base":"%s","attempt":"%s","rc":%d,"secs":%d,"spec":"%s","protect_sha_trusted":"%s","verdict":"%s"}\n' \
+  "$(date -u +%FT%TZ)" "$base" "$attempt" "$rc" "$secs" "$(basename "$spec")" "${phash% }" "$verdict" >> "$LOG/audit.jsonl"
+tail -n 8 "$jhome/out" | sed 's/^/judge: /' >&2
+[ "$rc" -eq 0 ] || { echo "judge: ACCEPT exit $rc" >&2; echo FAIL; exit 0; }
+
+# 4b. Hidden holdout tests: written by the manager outside every repo, where the worker
+#     sandbox cannot read. Run only after ACCEPT passed, so ACCEPT never sees them. Their
+#     output goes to a manager-only log: the worker reads gate logs on retry.
+if [ -n "$hidden" ]; then
+  sname=$(basename "$spec" .md)
+  hdir="$HOME/.agent-kit/hidden/$project/$sname"
+  hlog="$HOME/.agent-kit/hidden/$project/$sname.last.log"
+  [ -n "$(ls -A "$hdir" 2>/dev/null)" ] || fail "hidden tests missing at $hdir"
+  rm -rf "$clone/.hidden"   # a worker-committed .hidden must not mix with the real one
+  # pytest reads these from the clone, so a worker could change how the hidden tests run
+  # (conftest hooks, ini addopts such as -p plugin). Put them back as they were at base.
+  g diff --no-renames --name-status "$base" "$attempt" \
+    | grep -E '[[:space:]/](conftest\.py|pytest\.ini|\.pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml)$' \
+    | while IFS="$(printf '\t')" read -r st f; do
+        if [ "$st" = A ]; then rm -f "$clone/$f"; else g checkout -q "$base" -- "$f"; fi
+        echo "judge: hidden run uses base $f" >&2
+      done
+  cp -R "$hdir" "$clone/.hidden" || fail "cannot copy hidden tests"
+  start=$(date +%s)
+  gtimeout "$JUDGE_TIMEOUT" env -i PATH="$accept_path" HOME="$jhome" TMPDIR="$jhome" LANG=C.UTF-8 \
+    HIDDEN_DIR="$clone/.hidden" /bin/bash -c "$hidden" >"$hlog" 2>&1 </dev/null
+  hrc=$?
+  secs=$(( $(date +%s) - start ))
+  hverdict=FAIL; [ "$hrc" -eq 0 ] && hverdict=PASS
+  printf '{"ts":"%s","kind":"hidden","base":"%s","attempt":"%s","rc":%d,"secs":%d,"spec":"%s","verdict":"%s"}\n' \
+    "$(date -u +%FT%TZ)" "$base" "$attempt" "$hrc" "$secs" "$(basename "$spec")" "$hverdict" >> "$LOG/audit.jsonl"
+  [ "$hrc" -eq 0 ] || fail "hidden check failed (exit $hrc); details withheld from the worker"
+fi
+
+# 5. Review tier: only after ACCEPT succeeded and REVIEW=1. Review's stderr is
+#    forwarded as-is; its stdout is the only signal.
+#    Easy specs whose PROTECT holds a test file at base skip it: the trusted test already
+#    guards them. Both facts come from the trusted spec and this clone, never the worker's tree.
+#    Specs whose protected manager-written test passed AND whose hidden tests passed skip it
+#    too: in live runs the reviewer found nothing those two had not (spend, 17 reviews, 0 catches).
+skip=0
+protected_test=0
+for p in $protect; do
+  g ls-tree -r --name-only "$base" -- "$p" 2>/dev/null \
+    | grep -qE '(^|/)tests?/|(^|/)(test_[^/]*|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*)$' && { protected_test=1; break; }
+done
+if [ "$protected_test" = 1 ]; then
+  [ "$(grep -m1 '^DIFFICULTY:' "$spec" | sed 's/^DIFFICULTY://' | tr -d '[:space:]')" = easy ] && skip=1
+  [ -n "$hidden" ] && skip=2   # reaching here means the hidden check passed
+fi
+if [ "${REVIEW:-0}" = 1 ] && [ "$skip" = 2 ]; then
+  echo "judge: review skipped (protected contract and hidden tests passed)" >&2
+elif [ "${REVIEW:-0}" = 1 ] && [ "$skip" = 1 ]; then
+  echo "judge: review skipped (easy spec with protected test)" >&2
+elif [ "${REVIEW:-0}" = 1 ] && [ "$base" = "$attempt" ]; then
+  # agent-run's "ACCEPT already passes on base" check judges base against itself:
+  # there is no diff to review, so the review tier has nothing to say. Keep the
+  # ACCEPT verdict.
+  echo "judge: review skipped (no diff)" >&2
+elif [ "${REVIEW:-0}" = 1 ]; then
+  rver=$(bash "$KIT/review" "$spec" "$base" "$attempt" "$mirror")
+  [ "$rver" = PASS ] || { echo "judge: review tier rejected the diff" >&2; echo FAIL; exit 0; }
+fi
+echo PASS

@@ -1,0 +1,25 @@
+#!/bin/bash
+# ratio: delegation ratio of one run = bytes workers added / bytes Claude wrote for it.
+# usage (in the project repo): bash ratio BASE0 BASE SPECDIR HIDDENROOT
+#   workers: lines added between BASE0 and BASE outside .agent
+#   claude:  the run's specs + the test files they PROTECT + their hidden test dirs
+# shortcut: --ref reference code lives in the scratchpad and is not counted; add it if refs come back
+set -u
+b0=$1 b=$2 specdir=$3 hroot=$4
+w=$(git diff "$b0" "$b" -- . ':!.agent' 2>/dev/null | grep '^+' | grep -v '^+++' | cut -c2- | wc -c | tr -d ' ')
+s=0 c=0 h=0 seen=" "
+for spec in "$specdir"/*.md; do
+  [ -e "$spec" ] || continue
+  s=$((s + $(wc -c < "$spec")))
+  for p in $(grep -m1 '^PROTECT:' "$spec" | sed 's/^PROTECT: *//'); do
+    # same test-file pattern agent-run uses for the worker focus
+    printf '%s\n' "$p" | grep -qE '(^|/)tests?/[^/]+\.[a-z]+$|(^|/)(test_[^/]*|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*)$' || continue
+    case "$seen" in *" $p "*) continue;; esac; seen="$seen$p "
+    [ -f "$p" ] && c=$((c + $(wc -c < "$p")))
+  done
+  d="$hroot/$(basename "$spec" .md)"
+  [ -d "$d" ] && h=$((h + $(find "$d" -type f -exec cat {} + | wc -c)))
+done
+t=$((s + c + h))
+r=$(awk -v w="$w" -v t="$t" 'BEGIN { if (t > 0) printf "%.2f", w / t; else print "n/a" }')
+echo "RATIO $r | workers $w B / claude $t B (specs $s, contracts $c, hidden $h) | target well above 1"

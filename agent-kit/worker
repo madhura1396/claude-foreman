@@ -1,0 +1,50 @@
+#!/bin/bash
+# Run one OpenCode worker inside a kernel sandbox, with a stripped environment.
+# Usage: bash ~/agent-kit/worker <repo-root> <model> "<prompt>" [profile.sb]
+# OPENCODE_AGENT=plan selects OpenCode's read-only agent (used by agent-ask).
+# OPENCODE_FORMAT=json makes opencode run emit JSON events instead of text.
+# The worker can write only inside the repo (not .git or .agent, except .agent/INFEASIBLE),
+# its own OpenCode state dirs, and temp dirs. It cannot read the rest of $HOME.
+set -u
+repo="$(cd "$1" && pwd -P)"; model="$2"; prompt="$3"; profile="${4:-worker.sb}"; agent="${OPENCODE_AGENT:-}"; fmt="${OPENCODE_FORMAT:-}"
+KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+cd "$repo" || exit 2
+# Honor a caller-provided XDG_DATA_HOME (e.g. to redirect opencode state for a worktree run):
+# keep it in the stripped environment, create the directory, and pass it to the sandbox
+# profile so writes there are allowed. When unset, a harmless placeholder is passed and
+# behaviour is unchanged.
+xdg_env=()
+priv=""
+if [ -n "${XDG_DATA_HOME:-}" ]; then
+  mkdir -p "$XDG_DATA_HOME" || exit 2
+else
+  # No caller dir: keep this session out of the shared opencode database, where a
+  # timed-out try would stay unfinished and be resumed later outside the sandbox.
+  priv=$(mktemp -d "${TMPDIR:-/tmp}/worker-xdg.XXXXXXXX") || exit 2
+  XDG_DATA_HOME="$priv"
+  if [ -f "$HOME/.local/share/opencode/opencode.db" ]; then
+    mkdir -p "$priv/opencode"
+    /usr/bin/sqlite3 "$HOME/.local/share/opencode/opencode.db" ".backup '$priv/opencode/opencode.db'" 2>/dev/null \
+      || echo "worker: WARN could not seed opencode.db" >&2
+  fi
+fi
+xdg_env=("XDG_DATA_HOME=$XDG_DATA_HOME")
+pid=""
+cleanup() { [ -n "$priv" ] && rm -rf "$priv"; }
+# kill the whole group (own group via set -m), then wait so the dir is not removed under a live child
+stop() { [ -n "$pid" ] && { kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; }; exit "$1"; }
+trap cleanup EXIT
+trap 'stop 143' TERM
+trap 'stop 130' INT
+set -m
+/usr/bin/env -i HOME="$HOME" USER="$USER" TERM=dumb LANG=C.UTF-8 \
+  PATH=/opt/homebrew/bin:/usr/bin:/bin TMPDIR="${TMPDIR:-/tmp}" CI=1 \
+  ${xdg_env[@]+"${xdg_env[@]}"} \
+  /usr/bin/sandbox-exec -D REPO="$repo" -D HOME="$HOME" \
+  -D XDG_DATA="${XDG_DATA_HOME:-/dev/null}" -f "$KIT/$profile" \
+  /opt/homebrew/bin/opencode run ${agent:+--agent "$agent"} ${fmt:+--format "$fmt"} -m "$model" "$prompt" &
+pid=$!
+wait "$pid"
+rc=$?
+pid=""
+exit "$rc"

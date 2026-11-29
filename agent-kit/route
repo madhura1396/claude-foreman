@@ -1,0 +1,56 @@
+#!/bin/bash
+# route: print the ordered normal-try model list for one spec, read-only. Usage: bash route <specfile>
+# Cheapest expected cost per success first: cost = median tokens * calibrated %-per-token, pass chance p = (passes+1)/(tries+2).
+# Keep the first model; keep a later one only if cost < p * X, where X is the % budget we would pay for an escalation.
+# X = ESCALATION_COST in .agent/config, else scaled from budget headroom (2 * headroom / daily share), 2 if headroom unknown.
+# Without calibration (or no token data) the list order is used and nothing is cut.
+set -u
+KIT="${AGENT_KIT:-$HOME/agent-kit}"
+LOG="${AGENT_KIT_LOG:-$HOME/agent-kit}"
+tier=$(grep -m1 '^TIER=' .agent/config 2>/dev/null | cut -d= -f2 | tr -d '[:space:]'); tier=${tier:-private}
+case "$tier" in private) MODELS="$KIT/models.txt";; public) MODELS="$KIT/models-public.txt";; *) echo "ERROR: .agent/config TIER must be private or public"; exit 2;; esac
+gcd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)   # main repo, so a worktree counts as its project
+project=${AGENT_PROJECT:-$(basename "$( { [ -n "$gcd" ] && cd "$gcd/.." && pwd -P; } || pwd -P)")}
+diff=$(grep -m1 '^DIFFICULTY:' "$1" | sed 's/^DIFFICULTY: *//' | tr -d '[:space:]'); diff=${diff:-medium}
+if [ "$diff" = hard ] && grep -q '^# hard-from' "$MODELS"; then
+  list=$(sed -n '/^# hard-from/,/^# retry-with/p' "$MODELS")
+else
+  list=$(sed '/^# retry-with/,$d' "$MODELS")
+fi
+x=$(grep -m1 '^ESCALATION_COST=' .agent/config 2>/dev/null | cut -d= -f2 | tr -d '[:space:]')
+if [ -z "$x" ]; then
+  h=$(bash "$KIT/budget" 2>/dev/null | awk '/ headroom /{print $NF}')
+  x=$(python3 -I -c '
+import sys
+h=sys.argv[1]
+print(min(max(2*float(h)/(100/30),0.5),20) if h else 2)' "$h")
+fi
+printf '%s\n' "$list" | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | python3 -I -c '
+import csv,sys,statistics
+x=float(sys.argv[1]); proj=sys.argv[2]; log=sys.argv[3]
+cand=[l.strip() for l in sys.stdin if l.strip()]
+try:
+    r=list(csv.reader(open(log+"/calib.csv")))[1:]; d=sum(float(a[3])-float(a[2]) for a in r); t=sum(float(a[4]) for a in r)
+except Exception: d=t=0
+ratio=d/t if d>=2 and t>0 else None
+print("# X=%.1f%s"%(x,"" if ratio else " (list order)"))
+if not ratio: print("\n".join(cand)); sys.exit()
+try: rows=[a for a in csv.reader(open(log+"/stats.csv")) if len(a)>=8 and a[6].replace(".","",1).isdigit() and float(a[6])>=3]
+except Exception: rows=[]
+def p(m):
+    def f(rs):
+        tr=[a for a in rs if a[3]==m and a[5] in ("PASS","FAIL","RETRY-PASS","RETRY-FAIL","TIMEOUT")]
+        return len(tr),sum(a[5] in ("PASS","RETRY-PASS") for a in tr)
+    n,k=f([a for a in rows if a[1]==proj])
+    if n<3: n,k=f(rows)
+    return (k+1)/(n+2)
+cost={}
+for m in cand:
+    # like agent-plan: median over this project when it has >=3 rows, else all rows
+    rs=[a for a in rows if a[3]==m and a[7].isdigit()]
+    v=[int(a[7]) for a in rs if a[1]==proj]
+    if len(v)<3: v=[int(a[7]) for a in rs]
+    if v: cost[m]=statistics.median(v)*ratio
+known=sorted((m for m in cand if m in cost),key=lambda m:(cost[m]/p(m),cand.index(m)))
+out=[m for i,m in enumerate(known) if i==0 or cost[m]<p(m)*x]
+print("\n".join(out+[m for m in cand if m not in cost]))' "$x" "$project" "$LOG"

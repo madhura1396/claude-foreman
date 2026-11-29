@@ -1,0 +1,34 @@
+query.py should contain get(obj, path), a tiny JSONPath-style query over
+plain Python data (dicts and lists).
+
+Paths are segments separated by literal dots. Each segment is one of:
+- a plain key: "a" in "a.b" looks up dict key "a"
+- a key containing dots: a backslash escapes the next character, so "a\.b"
+  is the single key "a.b", and "x\.y\.z" is the single key "x.y.z"
+- a subscript: "[0]" indexes a list, "[-1]" indexes from the end, "[*]"
+  selects every element of a list
+
+get(obj, path) must:
+1. Walk the path and return the value at the end, e.g.
+   get({"a": [{"c": 7}]}, "a[0].c") == 7.
+2. Support "[*]" over lists: get({"items": [{"name": "x"}, {"name": "y"}]},
+   "items[*].name") == ["x", "y"]. "[*]" may appear anywhere in the path;
+   later segments apply to every match, e.g. "items[*].tags[0]" collects
+   the first tag of each item. "[*]" on an empty list yields []. Nested
+   wildcards flatten into one flat list, so "m[*].v[*]" collects every
+   element of every "v" list. If a later segment cannot be resolved for
+   some element, get raises KeyError naming that segment.
+3. Support negative indices: get({"a": [10, 20, 30]}, "a[-1]") == 30.
+4. Support keys containing dots, including when a similar unescaped key
+   also exists, e.g. for {"a": {"b": 1, "a.b": 2}} the path "a\.b" must
+   return 2 (the dotted key), not 1.
+5. Raise KeyError whenever the path cannot be resolved, and the message
+   (str of the exception) must name the failing segment: for a missing
+   key, the key name itself (a missing key "a.b" is named as "a.b"); for
+   a bad or out-of-range subscript, the bracket text as written (e.g.
+   "[3]", "[-2]", "[*]"). Descending into a scalar is also a KeyError
+   naming the segment that failed, e.g. "b" in get({"a": 1}, "a.b").
+
+Only the Python standard library may be used.
+
+Do not edit the test file. Do not ask questions.

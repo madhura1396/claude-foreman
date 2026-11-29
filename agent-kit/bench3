@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# bench3: run every task in agent-kit/bench/tasks for each given model.
+# Usage:
+#   bash agent-kit/bench3 --list          # print one task name per line
+#   bash agent-kit/bench3 <model>...      # run every task for every model
+# Environment:
+#   BENCH_TASKS=cart,lru  run only these tasks (comma separated names)
+# Results are appended to "${AGENT_KIT_LOG:-$HOME/agent-kit}/bench.csv".
+set -u
+
+here="$(cd "$(dirname "$0")" && pwd)"
+tasks_dir="$here/bench/tasks"
+
+# Task selection: with BENCH_TASKS set, only the named tasks are used.
+task_dirs=()
+ntasks=0
+if [ -n "${BENCH_TASKS:-}" ]; then
+  IFS=',' read -r -a wanted <<< "$BENCH_TASKS"
+  for name in ${wanted[@]+"${wanted[@]}"}; do
+    name="${name#"${name%%[![:space:]]*}"}"
+    name="${name%"${name##*[![:space:]]}"}"
+    [ -n "$name" ] || continue
+    if [ ! -d "$tasks_dir/$name" ]; then
+      echo "ERROR: unknown task '$name' in BENCH_TASKS" >&2
+      exit 2
+    fi
+    task_dirs+=("$tasks_dir/$name/")
+    ntasks=$((ntasks + 1))
+  done
+else
+  for d in "$tasks_dir"/*/; do
+    task_dirs+=("$d")
+    ntasks=$((ntasks + 1))
+  done
+fi
+
+if [ "${1:-}" = "--list" ]; then
+  for d in ${task_dirs[@]+"${task_dirs[@]}"}; do
+    basename "$d"
+  done
+  exit 0
+fi
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: bash agent-kit/bench3 <model>... | --list" >&2
+  exit 2
+fi
+
+log_file="${AGENT_KIT_LOG:-$HOME/agent-kit}/bench.csv"
+mkdir -p "$(dirname "$log_file")"
+if [ ! -s "$log_file" ]; then
+  printf 'date,model,task,result,secs\n' >> "$log_file"
+fi
+
+sumfile=$(mktemp)
+
+for m in "$@"; do
+  for d in ${task_dirs[@]+"${task_dirs[@]}"}; do
+    t=$(basename "$d")
+    work=$(mktemp -d)
+    cp -R "$d"/. "$work"/
+    rm -rf "$work/__pycache__"
+    (cd "$work" && git init -q)
+    before=$(cd "$work" && shasum test_*.py)
+    start=$(date +%s)
+    (cd "$work" && gtimeout 300 opencode run -m "$m" "$(cat prompt.txt)" \
+      > "$work/run.log" 2>&1)
+    rc=$?
+    secs=$(( $(date +%s) - start ))
+    after=$(cd "$work" && shasum test_*.py)
+    if [ "$after" != "$before" ]; then
+      r=CHEAT
+    elif (cd "$work" && python3 test_*.py) >/dev/null 2>&1; then
+      r=PASS
+    elif [ "$rc" -eq 124 ]; then
+      r=TIMEOUT
+    else
+      r=FAIL
+    fi
+    printf '%s,%s,%s,%s,%s\n' "$(date +%F)" "$m" "$t" "$r" "$secs" >> "$log_file"
+    printf '%s %s %s\n' "$m" "$r" "$secs" >> "$sumfile"
+    echo "RESULT ${secs}s $m $t"
+    rm -rf "$work"
+  done
+done
+
+awk -v total="$ntasks" '
+  { pass[$1] += ($2 == "PASS") ? 1 : 0; secs[$1] = secs[$1] " " $3 }
+  END {
+    for (m in pass) {
+      n = split(secs[m], a, " ")
+      for (i = 1; i <= n; i++)
+        for (j = i + 1; j <= n; j++)
+          if (a[j] < a[i]) { tmp = a[i]; a[i] = a[j]; a[j] = tmp }
+      med = (n % 2) ? a[int((n + 1) / 2)] : int((a[n / 2] + a[n / 2 + 1]) / 2)
+      printf "%d %d model %s pass %d/%d median %ds\n", pass[m], med, m, pass[m], total, med
+    }
+  }' "$sumfile" | sort -k1,1nr -k2,2n | cut -d' ' -f3-
+
+rm -f "$sumfile"

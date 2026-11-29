@@ -1,0 +1,30 @@
+This shop has three modules:
+- models.py: Product (name, price) and Cart, which holds (Product,
+  quantity) items and totals them up with a bulk discount taken from
+  pricing.py.
+- pricing.py: the BULK_TIERS discount table and an (empty) COUPONS
+  table.
+- receipt.py: format_receipt(cart), which renders a cart as plain text.
+
+Add a coupon feature:
+1. Fill in the COUPONS table in pricing.py: it maps a coupon code to a
+   fixed amount off. It must contain the codes "SAVE2" (2.00 off) and
+   "BIG5" (5.00 off); you may add more.
+2. Cart.apply_coupon(code) in models.py looks the code up in the
+   COUPONS table from pricing.py. An unknown code raises ValueError and
+   leaves the cart unchanged. A valid code replaces any coupon applied
+   earlier (coupons do not stack). Codes are matched exactly.
+3. The coupon amount is subtracted after the bulk discount, and the
+   total is never below zero. For example: 5 apples (1.00 each) plus
+   2 bread (2.50 each) is a 10.00 subtotal, the bulk tier for quantity
+   7 gives 10% off (9.00), then SAVE2 gives 7.00. One apple with BIG5
+   totals 0.00, not a negative number.
+4. receipt.py: when a coupon is applied the receipt gains a line
+   showing the coupon code and the amount off, e.g.
+   "coupon SAVE2 -2.00". A cart with no coupon shows no coupon line.
+   Amounts keep two decimals everywhere.
+
+Do not change existing function signatures or the shape of the
+existing tables; extend them.
+
+Do not edit the test file. Do not ask questions.

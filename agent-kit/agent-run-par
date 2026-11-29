@@ -1,0 +1,259 @@
+#!/bin/bash
+# agent-run-par: run queued specs in parallel waves, reusing agent-run.
+# Usage: bash agent-run-par [cap]
+set -euo pipefail
+export LC_ALL=C
+
+KIT="${AGENT_KIT:-$HOME/agent-kit}"
+LOG="${AGENT_KIT_LOG:-$HOME/agent-kit}"
+cap=${1:-2}
+case "$cap" in ''|*[!0-9]*) cap=2 ;; esac
+[ "$cap" -gt 3 ] && cap=3
+[ "$cap" -ge 1 ] || cap=2
+
+tier=$(grep -m1 '^TIER=' .agent/config 2>/dev/null | cut -d= -f2 | tr -d '[:space:]'); tier=${tier:-private}
+case "$tier" in private|public) ;; *) echo "ERROR: .agent/config TIER must be private or public"; exit 2;; esac
+
+gcd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)   # main repo, so a worktree counts as its project
+project=${AGENT_PROJECT:-$(basename "$( { [ -n "$gcd" ] && cd "$gcd/.." && pwd -P; } || pwd -P)")}
+g() { git -c core.hooksPath=/dev/null "$@"; }
+
+g rev-parse HEAD >/dev/null 2>&1 || { echo "ERROR: needs a git repo with at least one commit"; exit 2; }
+mkdir -p .agent/queue .agent/done .agent/failed .agent/logs
+ex="$(g rev-parse --git-path info/exclude)"
+# Ignore the agent's scratch subdirs, but not .agent itself: STATE.md,
+# DECISIONS.md and config in .agent are committed on purpose.
+for p in .agent/queue/ .agent/done/ .agent/failed/ .agent/logs/; do
+  grep -qxF "$p" "$ex" 2>/dev/null || echo "$p" >> "$ex"
+done
+# Drop any blanket '.agent/' line from older runs so committed .agent files stay visible.
+grep -vx '.agent/' "$ex" > "$ex.tmp" 2>/dev/null; mv "$ex.tmp" "$ex"
+[ -z "$(g status --porcelain)" ] || { echo "ERROR: uncommitted changes. Commit or stash first."; exit 2; }
+
+main_root="$(cd "$(g rev-parse --show-toplevel)" && pwd -P)"
+
+# Fresh private XDG_DATA_HOME for one worker: a mktemp dir under TMPDIR that
+# is outside both the worktree and the repository, so worker data can never be
+# committed or left behind in the repo.
+make_xdg() {
+  local base xdg real spec
+  spec=${1:-unknown}
+  for base in "${TMPDIR:-/tmp}" /tmp; do
+    xdg=$(mktemp -d "${base%/}/agent-par-xdg.XXXXXXXX" 2>/dev/null) || continue
+    real=$(cd "$xdg" && pwd -P) || real=$xdg
+    case "$real/" in
+      "$main_root"/*) rm -rf "$xdg" 2>/dev/null || true; continue ;;
+    esac
+    # Seed provider credentials: OpenCode keeps them in $XDG_DATA_HOME/opencode/opencode.db,
+    # so a fresh private dir would have none and workers would fail with "Model unavailable".
+    if [ -f "$HOME/.local/share/opencode/opencode.db" ]; then
+      mkdir -p "$xdg/opencode"
+      if ! /usr/bin/sqlite3 "$HOME/.local/share/opencode/opencode.db" ".backup '$xdg/opencode/opencode.db'" 2>/dev/null; then
+        printf 'WARN %s: could not seed opencode.db\n' "$spec" >&2
+      fi
+    fi
+    printf '%s\n' "$real"
+    return 0
+  done
+  return 1
+}
+
+# Track worktrees and their private data dirs for cleanup.
+wts=()
+xdgs=()
+cleanup() {
+  local wt xdg
+  for wt in "${wts[@]:-}"; do
+    [ -n "$wt" ] || continue
+    git -C "$main_root" worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt" 2>/dev/null || true
+  done
+  for xdg in "${xdgs[@]:-}"; do
+    [ -n "$xdg" ] || continue
+    rm -rf "$xdg" 2>/dev/null || true
+  done
+  git -C "$main_root" worktree prune >/dev/null 2>&1 || true
+}
+trap cleanup EXIT INT TERM
+
+waves_out=$(bash "$KIT/waves" .agent/queue "$cap" 2>&1) || true
+if [ -z "${waves_out:-}" ]; then
+  # nothing queued
+  if ! ls .agent/queue/*.md >/dev/null 2>&1; then
+    echo "QUEUE EMPTY"
+  fi
+  exit 0
+fi
+
+# DEPENDS across waves: a failed spec's dependents are skipped (as agent-run does); a conflicted
+# spec's dependents wait for the sequential fallback, which runs after it.
+broken=" "; deferred=" "
+# One calibration row for the whole parallel run (children skip theirs: they share this meter).
+bstart=$(bash "$KIT/budget"); tstart=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# process each wave
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  # members in order
+  read -r -a members <<< "$line"
+  [ ${#members[@]} -gt 0 ] || continue
+
+  base_head=$(g rev-parse HEAD)
+  # per-spec temp dirs, outputs, result heads
+  declare -a specs wt_dirs xdg_dirs out_files rc_files head_files
+  specs=()
+  wt_dirs=()
+  xdg_dirs=()
+  out_files=()
+  rc_files=()
+  head_files=()
+
+  for name in "${members[@]}"; do
+    specfile=".agent/queue/${name}.md"
+    [ -f "$specfile" ] || continue
+    dead=""; wait_for=""
+    for d in $(grep -m1 '^DEPENDS:' "$specfile" | sed 's/^DEPENDS: *//'); do
+      case "$broken" in *" ${d%.md} "*) dead=${d%.md}; break;; esac
+      case "$deferred" in *" ${d%.md} "*) wait_for=${d%.md};; esac
+    done
+    if [ -n "$dead" ]; then
+      echo "SKIPPED $name: depends on $dead, which did not pass in this run"
+      mv "$specfile" .agent/failed/; broken="$broken$name "; continue
+    fi
+    if [ -n "$wait_for" ]; then
+      echo "DEFER $name: waits for $wait_for in the sequential run"; deferred="$deferred$name "; continue
+    fi
+    # under $HOME, not TMPDIR: a worker's sandbox covers only its own worktree
+    mkdir -p "$HOME/.agent-kit/wt"
+    wt=$(mktemp -d "$HOME/.agent-kit/wt/agent-par.XXXXXXXX")
+    wts+=("$wt")
+    g worktree add --detach "$wt" "$base_head" >/dev/null 2>&1
+    mkdir -p "$wt/.agent/queue" "$wt/.agent/done" "$wt/.agent/failed" "$wt/.agent/logs"
+    cp "$specfile" "$wt/.agent/queue/"
+    if [ -f .agent/config ]; then cp .agent/config "$wt/.agent/config"; fi
+    # private XDG_DATA_HOME outside the worktree and the repository
+    if ! xdg=$(make_xdg "$name"); then
+      echo "ERROR: cannot create a private XDG_DATA_HOME outside the repo" >&2
+      exit 2
+    fi
+    xdgs+=("$xdg")
+    xdg_dirs+=("$xdg")
+    out="$wt/.agent/logs/par.out"
+    rcf="$wt/.agent/logs/par.rc"
+    hf="$wt/.agent/logs/par.head"
+    (
+      cd "$wt"
+      rc=0
+      # AGENT_RUN_GO=1: the parallel runner is the confirmation, skip agent-run's gate
+      AGENT_PROJECT="$project" AGENT_KIT="$KIT" AGENT_KIT_LOG="$LOG" XDG_DATA_HOME="$xdg" AGENT_RUN_GO=1 AGENT_NO_CALIB=1 \
+        bash "$KIT/agent-run" > "$out" 2>&1 || rc=$?
+      echo "$rc" > "$rcf"
+      git -c core.hooksPath=/dev/null rev-parse HEAD > "$hf" 2>/dev/null || true
+    ) &
+    specs+=("$name")
+    wt_dirs+=("$wt")
+    out_files+=("$out")
+    rc_files+=("$rcf")
+    head_files+=("$hf")
+  done
+
+  wait || true
+
+  # In spec order, bring passed commits into main branch
+  for i in "${!specs[@]}"; do
+    name=${specs[$i]}
+    wt=${wt_dirs[$i]}
+    out=${out_files[$i]}
+    rcf=${rc_files[$i]}
+    hf=${head_files[$i]}
+    specfile=".agent/queue/${name}.md"
+    [ -f "$specfile" ] || continue
+
+    wt_head=$(cat "$hf" 2>/dev/null || echo "$base_head")
+    passed=0
+    # passed if spec moved to done in worktree or worktree head advanced
+    if [ -f "$wt/.agent/done/${name}.md" ]; then
+      passed=1
+    fi
+
+    if [ "$passed" -eq 1 ] && [ "$wt_head" != "$base_head" ]; then
+      # cherry-pick onto main
+      if g cherry-pick "$wt_head" >/dev/null 2>&1; then
+        # success: remove spec from main queue (agent-run already moved it in wt)
+        rm -f ".agent/queue/${name}.md"
+        # print agent-run report line(s)
+        if [ -f "$out" ]; then cat "$out"; fi
+        # copy logs for visibility? keep main logs consistent if written to LOG elsewhere
+      else
+        g cherry-pick --abort >/dev/null 2>&1 || true
+        # leave spec for sequential fallback; the fallback run prints its PASS/FAIL line
+        # but we must not report PASS prematurely; the spec stays in queue
+        echo "CONFLICT ${name}: falling back to sequential"
+        deferred="$deferred$name "
+      fi
+    elif [ "$passed" -eq 1 ] && [ "$wt_head" = "$base_head" ]; then
+      # passed but no commit? (e.g. SKIPPED handled as fail in agent-run logic?) treat as done-like
+      rm -f ".agent/queue/${name}.md"
+      if [ -f "$out" ]; then cat "$out"; fi
+    else
+      # failed/escalated/infeasible in worktree: mirror outcome to main
+      # move spec according to worktree state and report
+      if [ -f "$wt/.agent/failed/${name}.md" ]; then
+        mv "$specfile" .agent/failed/ 2>/dev/null || rm -f "$specfile"
+      fi
+      broken="$broken$name "
+      if [ -f "$out" ]; then cat "$out"; fi
+      # copy gate/log artifacts if helpful? agent-run wrote to wt/.agent/logs; main fallback may need context but spec moved
+      if [ -d "$wt/.agent/logs" ]; then
+        cp "$wt/.agent/logs/${name}".* .agent/logs/ 2>/dev/null || true
+      fi
+    fi
+  done
+
+  # cleanup worktrees and private data dirs from this wave
+  for idx in "${!wt_dirs[@]}"; do
+    wt=${wt_dirs[$idx]}
+    [ -n "$wt" ] || continue
+    g worktree remove --force "$wt" >/dev/null 2>&1 || rm -rf "$wt" 2>/dev/null || true
+    rm -rf "${xdg_dirs[$idx]:-}" 2>/dev/null || true
+    # remove from global lists
+    new_wts=()
+    new_xdgs=()
+    for j in "${!wts[@]}"; do
+      [ "${wts[$j]}" = "$wt" ] && continue
+      new_wts+=("${wts[$j]}")
+      new_xdgs+=("${xdgs[$j]:-}")
+    done
+    wts=("${new_wts[@]:-}")
+    xdgs=("${new_xdgs[@]:-}")
+  done
+  g worktree prune >/dev/null 2>&1 || true
+
+  unset specs wt_dirs xdg_dirs out_files rc_files head_files
+
+done <<< "$waves_out"
+
+# Same row rules as agent-run's calib: both readings have a monthly value, tokens were spent, no month reset.
+if [ "${AGENT_NO_CALIB:-}" != 1 ]; then
+  bend=$(bash "$KIT/budget")
+  /usr/bin/python3 -I - "$bstart" "$bend" "$LOG/stats.csv" "$LOG/calib.csv" "$project" "$tstart" <<'PY'
+import csv, os, re, sys, time
+bs, be, stats, calib, project, t0 = sys.argv[1:]
+m = [re.search(r" monthly ([0-9.]+)", x) for x in (bs, be)]
+if all(m):
+    ms, me = (float(x.group(1)) for x in m)
+    try: rows = list(csv.DictReader(open(stats)))
+    except OSError: rows = []
+    tok = sum(int(r.get("tokens") or 0) for r in rows if r.get("project") == project and r.get("date", "") >= t0)
+    if tok > 0 and me >= ms:
+        new = not os.path.exists(calib) or os.path.getsize(calib) == 0
+        with open(calib, "a") as f:
+            if new: f.write("date,project,monthly_start,monthly_end,tokens_total\n")
+            f.write("%s,%s,%s,%s,%d\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), project, m[0].group(1), m[1].group(1), tok))
+PY
+fi
+
+# sequential fallback for specs left in queue
+if ls .agent/queue/*.md >/dev/null 2>&1; then
+  bash "$KIT/agent-run" --go
+fi
+
+exit 0

@@ -1,0 +1,15 @@
+cart.py contains a total(items) function that sums price * qty over a list of item dicts (each item has "price" and "qty").
+
+Extend it as follows:
+
+1. Add an optional second argument `discount`, a fraction such as 0.25 meaning 25% off the final total. It must default to 0 (no discount) so existing one-argument calls keep working.
+2. Raise ValueError if any item has a negative qty. This check must happen even when a discount is passed.
+3. total([]) must return 0.
+
+Examples:
+- total([{"price": 10, "qty": 2}]) == 20
+- total([{"price": 10, "qty": 2}], 0.25) == 15.0
+- total([{"price": 2, "qty": 3}, {"price": 5, "qty": 1}], 0.5) == 5.5
+- total([{"price": 1, "qty": -1}]) raises ValueError
+
+Do not edit the test file. Do not ask questions.

@@ -1,0 +1,44 @@
+#!/bin/bash
+# agent-kit/budget: OpenCode Go headroom verdict (OK, SLOW or STOP), read-only.
+# Usage: bash agent-kit/budget   (env: BUDGET_JSON_FILE, BUDGET_NOW, OPENCODE_GO_KEY, OPENCODE_DB)
+# shortcut: billing month assumed 30 days, read the real period start if the API exposes it
+set -u
+
+json=""
+if [ -n "${BUDGET_JSON_FILE:-}" ]; then
+  json=$(cat "$BUDGET_JSON_FILE" 2>/dev/null)
+else
+  key=${OPENCODE_GO_KEY:-}
+  if [ -z "$key" ]; then
+    db=${OPENCODE_DB:-$HOME/.local/share/opencode/opencode.db}
+    [ -f "$db" ] && key=$(/usr/bin/sqlite3 -readonly "$db" \
+      "select value from credential where integration_id='opencode-go' and active=1 limit 1" 2>/dev/null \
+      | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["key"])' 2>/dev/null)
+  fi
+  [ -n "$key" ] && json=$(printf 'Authorization: Bearer %s' "$key" \
+    | curl -s -m 5 -H @- https://opencode.ai/inference/go/v1/usage 2>/dev/null)
+  key=""
+fi
+
+printf '%s' "$json" | python3 -I -c '
+import json, sys, os, time
+from datetime import datetime
+try:
+    u = json.load(sys.stdin)["usage"]
+    now = float(os.environ.get("BUDGET_NOW") or time.time())
+    def ts(k): return datetime.fromisoformat(u[k]["resetsAt"].replace("Z", "+00:00")).timestamp()
+    R, W, M = (float(u[k]["percent"]) for k in ("rolling", "weekly", "monthly"))
+    def el(k, span): return min(max(span - (ts(k) - now), 0), span)
+    m = 100 * el("monthly", 2592000) / 2592000 + 100 / 30 - M
+    w = (100 * el("weekly", 604800) / 604800 + 100 / 7 - W) * 0.5
+    r = (80 - R) * 0.2
+    h = min(m, w, r)
+    if h <= 0 or M >= 95 or W >= 90: v = "STOP"
+    elif h < 1.0 or R >= 50: v = "SLOW"
+    else: v = "OK"
+    f = lambda x: "%g" % x
+    print("%s rolling %s weekly %s monthly %s headroom %.1f" % (v, f(R), f(W), f(M), h + 0.0))
+except Exception:
+    print("SLOW unknown")
+'
+exit 0

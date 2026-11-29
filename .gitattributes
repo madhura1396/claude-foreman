@@ -1,0 +1,6 @@
+# Kept out of the public snapshot (git archive honours export-ignore).
+docs/ export-ignore
+.agent/ export-ignore
+agent-kit/HANDOFF.md export-ignore
+agent-kit/PROGRESS.md export-ignore
+publish-public export-ignore

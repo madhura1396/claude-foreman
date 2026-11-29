@@ -1,0 +1,17 @@
+# Tier PRIVATE: models allowed on any code, including client code. Tried top to bottom.
+# Default list. A project opts into the public tier with TIER=public in .agent/config.
+# Lines starting with # are skipped.
+# OpenCode Go subscription. Ordered by bench3 on 2026-11-13 and 2026-11-16 (10 tasks): pass count, then median seconds.
+opencode-go/glm-5.3-flash
+opencode-go/kimi-k2.7-code
+opencode-go/minimax-m3.1-flash
+# hard-from: DIFFICULTY: hard specs start here
+opencode-go/deepseek-v4.1-flash
+opencode-go/qwen3.8-flash
+# retry-with
+# auto = the worker model with the best pass rate in stats.csv not yet tried on the spec.
+# qwen3.8-max was the fixed retry model until 2026-11-23: 0 rescues in 6 live retries.
+auto
+# review-with
+opencode-go/deepseek-v4.1-flash
+opencode-go/kimi-k2.7-code

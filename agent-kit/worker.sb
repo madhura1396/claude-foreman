@@ -1,0 +1,42 @@
+;; Sandbox for OpenCode workers. Applied by ~/agent-kit/worker. Parameters: REPO, HOME.
+;; Policy: deny everything, then allow what a coding worker needs. Later rules win over earlier ones.
+(version 1)
+(deny default)
+(import "system.sb")
+
+;; processes, signals, sysctl, mach services (DNS, keychain lookups), network
+(allow process-exec* process-fork signal)
+(allow sysctl-read)
+(allow mach-lookup)
+(allow network*)
+(allow ipc-posix*)
+(allow system-socket)
+
+;; metadata (stat) anywhere: cheap, and tools break without it
+(allow file-read-metadata)
+
+;; read: system and toolchains, never the user's home by default
+(allow file-read*
+  (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library")
+  (subpath "/private/etc") (subpath "/private/var/db") (subpath "/private/var/select")
+  (subpath "/dev") (subpath "/opt/homebrew") (subpath "/private/tmp") (subpath "/private/var/run")
+  (literal (param "HOME")) (literal (string-append (param "HOME") "/.gitconfig"))
+  (subpath (string-append (param "HOME") "/.config/git")))
+
+;; opencode's config is read-only to the worker (a planted plugin would run in Mads' own sessions)
+(allow file-read* (subpath (string-append (param "HOME") "/.config/opencode")))
+;; opencode's runtime state: needs read and write. XDG_DATA is the caller's XDG_DATA_HOME
+;; when set (worker passes /dev/null as a harmless placeholder when it is not), so a
+;; redirected data dir stays writable inside the sandbox.
+(allow file-read* file-write*
+  (subpath (string-append (param "HOME") "/.local/share/opencode"))
+  (subpath (string-append (param "HOME") "/.cache/opencode"))
+  (subpath (param "XDG_DATA"))
+  (subpath "/private/tmp") (subpath "/private/var/folders")
+  (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+
+;; the repository: read and write, except git internals and the manager's memory
+(allow file-read* file-write* (subpath (param "REPO")))
+(deny file-write* (subpath (string-append (param "REPO") "/.git")))
+(deny file-write* (subpath (string-append (param "REPO") "/.agent")))
+(allow file-write* (literal (string-append (param "REPO") "/.agent/INFEASIBLE")))

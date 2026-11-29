@@ -1,0 +1,87 @@
+#!/bin/bash
+# agent-plan: print routing and token estimate for every spec in .agent/queue. Read-only.
+set -u
+KIT="${AGENT_KIT:-$HOME/agent-kit}"
+LOG="${AGENT_KIT_LOG:-$HOME/agent-kit}"
+MAX_TRIES=2
+tier=$(grep -m1 '^TIER=' .agent/config 2>/dev/null | cut -d= -f2 | tr -d '[:space:]'); tier=${tier:-private}
+case "$tier" in private) MODELS="$KIT/models.txt";; public) MODELS="$KIT/models-public.txt";; *) echo "ERROR: .agent/config TIER must be private or public"; exit 2;; esac
+
+# median tokens of a model over its last 10 judged rows in this project, falling back to its
+# last 10 rows anywhere when this project has fewer than 3. Recent rows, because a project's
+# first specs are small and all-time medians ran 2-3x low on later work (spend, 2026-11-23).
+gcd=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)   # main repo, so a worktree counts as its project
+project=${AGENT_PROJECT:-$(basename "$( { [ -n "$gcd" ] && cd "$gcd/.." && pwd -P; } || pwd -P)")}   # same derivation as agent-run and route
+med() { python3 -I -c '
+import csv,sys,statistics
+skip={"SKIPPED","UNAVAILABLE"}
+rows=[r for r in csv.reader(open(sys.argv[3])) if len(r)>=8 and r[3]==sys.argv[1] and r[7].isdigit() and int(r[7])>0 and r[5] not in skip]
+pv=[int(r[7]) for r in rows if r[1]==sys.argv[2]][-10:]
+v=[int(r[7]) for r in rows][-10:]
+print(int(statistics.median(pv)) if len(pv)>=3 else (int(statistics.median(v)) if v else "none"))' "$1" "$project" "$LOG/stats.csv" 2>/dev/null || echo none; }
+
+ls .agent/queue/*.md >/dev/null 2>&1 || { echo "QUEUE EMPTY"; exit 0; }
+retry0=$(sed -n '/^# retry-with/,$p' "$MODELS" | tail -n +2 | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | head -n1)
+route=$KIT/route; [ -f "$route" ] || route="$(dirname "$0")/route"   # test kits hold only fixtures
+tf=0; tm=0; names=(); firsts=()
+for spec in .agent/queue/*.md; do
+  name=$(basename "$spec" .md)
+  diff=$(grep -m1 '^DIFFICULTY:' "$spec" | sed 's/^DIFFICULTY: *//' | tr -d '[:space:]'); diff=${diff:-medium}
+  list=$(bash "$route" "$spec" 2>/dev/null)
+  rt=""; first=""; max=0; nod=""; n=0
+  if [ "$retry0" = auto ]; then   # the pick agent-run would make after the first route model fails
+    rp=$KIT/retry-pick; [ -f "$rp" ] || rp="$(dirname "$0")/retry-pick"
+    retry=$(bash "$rp" "$MODELS" "$LOG/stats.csv" "$(printf '%s\n' "$list" | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | head -n1)")
+  else retry=$retry0; fi
+  for m in $(printf '%s\n' "$list" | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$') ${retry:+RETRY:$retry}; do
+    case "$m" in RETRY:*) m=${m#RETRY:}; label="retry $m";; *) n=$((n+1)); [ "$n" -le "$MAX_TRIES" ] || continue; label="$m";; esac
+    t=$(med "$m"); [ "$t" = none ] && { nod="$nod${nod:+, }$m"; t=0; }
+    [ -z "$first" ] && first=$t
+    max=$((max+t)); rt="$rt${rt:+ -> }$label"
+  done
+  names+=("$name"); firsts+=("${first:-0}")
+  tf=$((tf+${first:-0})); tm=$((tm+max))
+  echo "PLAN $name | $diff | $rt | first ${first:-0} | max $max${nod:+ | no data: $nod}"
+  hdir="$HOME/.agent-kit/hidden/$project/$name"
+  # RISK: low (UI, content, glue) is checked by a light static ACCEPT; deep-test warnings are for logic only.
+  low=""; grep -qx 'RISK: *low' "$spec" && low=1
+  if grep -q '^HIDDEN:' "$spec"; then
+    [ -n "$(ls -A "$hdir" 2>/dev/null)" ] || echo "WARN $name: HIDDEN dir missing or empty: $hdir"
+  elif [ "$diff" != easy ] && [ -z "$low" ]; then
+    echo "WARN $name: no HIDDEN tests; only worker-written tests check edge cases"
+  fi
+  # Same test-file pattern the judge uses to recognise a protected test.
+  protect=$(grep -m1 '^PROTECT:' "$spec" | sed 's/^PROTECT: *//')
+  if [ "$diff" != easy ] && [ -z "$low" ] && ! { [ -n "$protect" ] && git ls-files -- $protect 2>/dev/null \
+      | grep -qE '(^|/)tests?/|(^|/)(test_[^/]*|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*)$'; }; then
+    echo "WARN $name: PROTECT holds no committed test file; write the contract test first"
+  fi
+done
+echo "TOTAL first $tf | max $tm"
+
+# budget finds the key itself (env var or OpenCode's credential store); ask it first.
+bscript="$KIT/budget"; [ -f "$bscript" ] || bscript="$(dirname "$0")/budget"
+b=$(bash "$bscript")
+if [ "$b" = "SLOW unknown" ]; then
+  [ -z "${BUDGET_JSON_FILE:-}" ] && { echo "BUDGET unknown (no key)"; exit 0; }
+  echo "BUDGET unknown (usage API error)"; echo "RUN NOW ${names[0]} (budget unknown)"; exit 0
+fi
+echo "BUDGET $b"
+case "$b" in STOP*) echo "RUN NOW none | LATER ${names[*]} (budget stop: wait for headroom)"; exit 0;; esac
+# monthly % per token = total monthly delta over total tokens; a delta below 2 is too noisy to trust
+ratio=$(python3 -I -c '
+import csv,sys
+try: r=[x for x in csv.reader(open(sys.argv[1]))][1:]; d=sum(float(x[3])-float(x[2]) for x in r); t=sum(float(x[4]) for x in r)
+except Exception: d=t=0
+print(d/t if d>=2 and t>0 else "none")' "$LOG/calib.csv")
+if [ "$ratio" = none ]; then echo "EST unknown (no calibration yet)"; echo "RUN NOW ${names[0]} | LATER ${names[*]:1} (calibrating)"; exit 0; fi
+python3 -I -c '
+import sys
+ratio=float(sys.argv[1]); h=float(sys.argv[2]); a=sys.argv[3:]
+n=a[:len(a)//2]; e=[int(x)*ratio for x in a[len(a)//2:]]
+print("EST "+" | ".join("%s %.1f%%"%(x,y) for x,y in zip(n,e)))
+now=[]; s=0
+for x,y in zip(n,e):
+    if s+y>h: break
+    s+=y; now.append(x)
+print("RUN NOW %s | LATER %s"%(" ".join(now) or "none"," ".join(n[len(now):])))' "$ratio" "$(printf '%s' "$b" | sed 's/.*headroom //')" "${names[@]}" "${firsts[@]}"

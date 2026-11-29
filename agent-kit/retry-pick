@@ -1,0 +1,35 @@
+#!/bin/bash
+# retry-pick: choose the retry model when models.txt says `# retry-with` / `auto`.
+# usage: bash retry-pick MODELS STATS "excluded models, space separated"
+# Picks the worker model (listed before `# retry-with`) with the best pass rate in STATS over
+# at least 5 judged tries, skipping excluded ones; ties and missing data fall back to list order.
+set -u
+/usr/bin/python3 -I - "$1" "$2" "${3:-}" <<'PY'
+import csv, sys
+models_path, stats_path, excluded = sys.argv[1], sys.argv[2], set(sys.argv[3].split())
+cands = []
+for line in open(models_path):
+    line = line.strip()
+    if line.startswith("# retry-with"):
+        break
+    if line and not line.startswith("#") and line not in cands:
+        cands.append(line)
+cands = [m for m in cands if m not in excluded]
+judged = {"PASS", "FAIL", "TIMEOUT", "INFEASIBLE", "RETRY-PASS", "RETRY-FAIL"}
+won = {"PASS", "RETRY-PASS"}
+seen, ok = {}, {}
+try:
+    for row in csv.reader(open(stats_path)):
+        if len(row) >= 6 and row[5] in judged:
+            seen[row[3]] = seen.get(row[3], 0) + 1
+            ok[row[3]] = ok.get(row[3], 0) + (row[5] in won)
+except OSError:
+    pass
+rated = [(ok[m] / seen[m], -i, m) for i, m in enumerate(cands) if seen.get(m, 0) >= 5]
+unrated = [m for m in cands if seen.get(m, 0) < 5]
+best = max(rated) if rated else None
+if best and (best[0] > 0 or not unrated):
+    print(best[2])
+elif unrated:
+    print(unrated[0])   # a model proven to fail never beats one without enough data
+PY

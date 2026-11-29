@@ -1,0 +1,20 @@
+daterange.py contains a function overlaps(a_start, a_end, b_start, b_end)
+that takes date objects and reports whether two ranges share at least one
+day. Ranges are inclusive: the start and end days both belong to the
+range. The current implementation has an off-by-one bug: a range that
+ends on the exact day another range starts is wrongly reported as not
+overlapping.
+
+Fix it so that:
+1. Ranges are treated as inclusive on both ends. For example, with
+   d1 = date(2026, 1, 1), d3 = date(2026, 1, 3) and d5 = date(2026, 1, 5),
+   overlaps(d1, d3, d3, d5) must be True, and so must overlaps(d3, d5,
+   d1, d3).
+2. Truly disjoint ranges still return False (e.g. [d1, d2] vs [d4, d5]).
+3. overlaps raises ValueError when a_end is before a_start (the check
+   must happen regardless of whether the ranges overlap, and a single-day
+   range where a_start == a_end stays valid).
+
+Do not change the function signature.
+
+Do not edit the test file. Do not ask questions.

@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# agent-init: set up the current git repo for agent-kit.
+# Usage: run from inside any git work tree: bash <kit>/agent-init
+
+set -u
+export LC_ALL=C
+
+kit=$(cd "$(dirname "$0")" && pwd)
+templates="$kit/templates"
+
+fail() { echo "error: $*" >&2; exit 1; }
+warn() { echo "warning: $*" >&2; }
+
+# --- environment checks ------------------------------------------------------
+command -v git >/dev/null 2>&1 || fail "git not found on PATH"
+command -v gtimeout >/dev/null 2>&1 || warn "gtimeout not found on PATH"
+command -v opencode >/dev/null 2>&1 || warn "opencode not found on PATH"
+
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+  || fail "not inside a git work tree"
+
+# --- directories -------------------------------------------------------------
+mkdir -p .agent/queue .agent/done .agent/failed .agent/logs
+
+created=()
+
+# --- templates ---------------------------------------------------------------
+if [ ! -f .agent/STATE.md ]; then
+  cp "$templates/STATE.md" .agent/STATE.md && created+=(".agent/STATE.md")
+fi
+if [ ! -f .agent/DECISIONS.md ]; then
+  cp "$templates/DECISIONS.md" .agent/DECISIONS.md && created+=(".agent/DECISIONS.md")
+fi
+if [ ! -f AGENTS.md ]; then
+  cp "$templates/AGENTS.md" AGENTS.md && created+=("AGENTS.md")
+fi
+if [ ! -f CLAUDE.md ]; then
+  printf 'Read AGENTS.md and .agent/STATE.md first.\n' > CLAUDE.md
+  created+=("CLAUDE.md")
+fi
+
+# --- .agent/config -----------------------------------------------------------
+# Read by agent-run, route and judge. Never touch an existing config.
+if [ ! -f .agent/config ]; then
+  cat > .agent/config <<'EOF'
+# TIER=private: any code (default). TIER=public: only for public or personal repos.
+TIER=private
+# JUDGE_SETUP=<command run in the judge's fresh clone before ACCEPT, e.g. python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt  or  npm ci>
+# JUDGE_EXTRA_PATH=<dirs put on PATH for ACCEPT, relative to the repo, e.g. .venv/bin or node_modules/.bin>
+# $AGENT_CACHE is a per-project cache dir outside the repo, e.g. pip install --cache-dir "$AGENT_CACHE/pip"
+EOF
+  created+=(".agent/config")
+fi
+
+# --- .claude/settings.json ---------------------------------------------------
+# Pre-approves what the manager session runs, so a headless `claude -p` session does not
+# stall on approval prompts. Adds missing entries only; never removes or reorders.
+mkdir -p .claude
+added=$(/usr/bin/python3 - <<'EOF'
+import json, os
+p = ".claude/settings.json"
+allow = [f"Bash(bash ~/agent-kit/{c}:*)" for c in (
+    "agent-run", "agent-run-par", "agent-run-snap", "agent-plan", "agent-ask",
+    "agent-contract-check", "agent-requeue", "agent-mark", "report")]
+allow += [f"Bash(git {c}:*)" for c in (
+    "status", "log", "diff", "show", "add", "commit", "branch", "switch -c", "checkout -b")]
+allow += [f"Bash({c}:*)" for c in ("ls", "cat", "grep", "head", "tail", "wc")]   # read-only
+allow += ["Bash(mkdir -p ~/.agent-kit/hidden/:*)", "Bash(mkdir -p ~/.agent-kit/ref/:*)",
+          "Edit(.agent/**)", "Edit(~/.agent-kit/hidden/**)", "Edit(~/.agent-kit/ref/**)",
+          "Edit(AGENTS.md)", "Edit(CLAUDE.md)", "Edit(.gitignore)",
+          "Edit(**/tests/**)", "Edit(**/test_*)", "Edit(**/*.test.*)", "Edit(**/conftest.py)"]
+d = json.load(open(p)) if os.path.exists(p) else {}
+cur = d.setdefault("permissions", {}).setdefault("allow", [])
+new = [a for a in allow if a not in cur]
+# Bash reads outside the project (hidden tests, references) need these, even when the command is allowed.
+dirs = d["permissions"].setdefault("additionalDirectories", [])
+newdirs = [x for x in (os.path.expanduser("~/.agent-kit/hidden"), os.path.expanduser("~/.agent-kit/ref")) if x not in dirs]
+dirs.extend(newdirs)
+if not dirs:
+    del d["permissions"]["additionalDirectories"]
+if new or newdirs:
+    cur.extend(new)
+    with open(p, "w") as f:
+        json.dump(d, f, indent=2); f.write("\n")
+print(len(new))
+EOF
+) || fail "cannot update .claude/settings.json (invalid JSON?)"
+[ "$added" = 0 ] || created+=(".claude/settings.json ($added allowed commands)")
+
+# --- .gitignore --------------------------------------------------------------
+touch .gitignore
+for entry in .agent/queue/ .agent/done/ .agent/failed/ .agent/logs/; do
+  if ! grep -qxF "$entry" .gitignore; then
+    printf '%s\n' "$entry" >> .gitignore
+    created+=(".gitignore ($entry)")
+  fi
+done
+
+# --- summary -----------------------------------------------------------------
+if [ ${#created[@]} -gt 0 ]; then
+  echo "created:"
+  for item in "${created[@]}"; do
+    echo "  $item"
+  done
+else
+  echo "nothing to create (already initialized)"
+fi
+echo "next: write specs in .agent/queue/, then run agent-run."
+exit 0

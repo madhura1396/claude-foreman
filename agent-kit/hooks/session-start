@@ -1,0 +1,47 @@
+#!/bin/bash
+# SessionStart hook: print project memory into a new Claude Code session.
+# Prints nothing when the project has no .agent/STATE.md, so other repos pay no tokens.
+set -u
+f=.agent/STATE.md
+[ -f "$f" ] || exit 0
+
+echo "## Project memory (.agent/STATE.md)"
+head -n 50 "$f"
+if [ "$(wc -l < "$f")" -gt 50 ]; then
+  echo "(STATE.md is over 50 lines; truncated. Run the handoff skill to shorten it.)"
+fi
+
+if [ -f .agent/DECISIONS.md ]; then
+  echo
+  echo "## Last decisions (.agent/DECISIONS.md, tail)"
+  grep -E '^[0-9]{4}-' .agent/DECISIONS.md | tail -n 5
+fi
+
+# Staleness: commits made after STATE.md was last written mean work happened outside Claude.
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  mtime=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)
+  if [ -n "${mtime:-}" ]; then
+    recent=$(git log --oneline --since="@$mtime" 2>/dev/null | head -n 5)
+    if [ -n "$recent" ]; then
+      echo
+      echo "## Warning: commits newer than STATE.md. State may be stale; check these before trusting Next:"
+      echo "$recent"
+    fi
+  fi
+fi
+
+if [ -d .agent/queue ] && [ -n "$(ls -A .agent/queue 2>/dev/null)" ]; then
+  echo
+  echo "## Note: .agent/queue still has unrun specs:"
+  ls .agent/queue
+fi
+
+# Budget lines; each call is capped at 10s so a slow network never blocks session start. Never starts workers.
+K="${AGENT_KIT:-$HOME/agent-kit}"
+cap() { if command -v gtimeout >/dev/null 2>&1; then gtimeout 10 "$@"; else "$@"; fi; }
+if [ -d .agent/queue ] && [ -n "$(ls -A .agent/queue 2>/dev/null)" ]; then
+  plan=$(cap bash "$K/agent-plan" 2>/dev/null | tail -n 2)
+  [ -z "$plan" ] || { echo; echo "## Budget plan"; echo "$plan"; }
+fi
+usage=$(cap bash "$K/claude-usage" 2>/dev/null)
+[ -z "$usage" ] || { echo; echo "## Claude usage"; echo "$usage"; }

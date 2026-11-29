@@ -1,0 +1,88 @@
+#!/bin/bash
+# agent-kit/report — summarize stats.csv and audit.jsonl.
+# Usage: bash agent-kit/report [stats.csv] [audit.jsonl]
+# Defaults: ${AGENT_KIT_LOG:-$HOME/agent-kit}/stats.csv and .../audit.jsonl
+
+set -u
+
+default_dir=${AGENT_KIT_LOG:-$HOME/agent-kit}
+stats=${1:-"$default_dir/stats.csv"}
+audit=${2:-"$default_dir/audit.jsonl"}
+
+[ -f "$stats" ] || { echo "report: missing $stats" >&2; exit 1; }
+[ -f "$audit" ] || { echo "report: missing $audit" >&2; exit 1; }
+
+awk -F, '
+NR==1 && $1=="date" { next }
+NF<7 { next }
+{
+  result=$6; secs=$7+0
+  if (result=="PASS" || result=="FAIL" || result=="RETRY-FAIL" || result=="RETRY-PASS" || result=="TIMEOUT") {
+    if (secs < 3) { dropped++; next }
+    m=$4
+    tries[m]++
+    if (result=="PASS" || result=="RETRY-PASS") { passes[m]++; passetask[$2 SUBSEP $3]=1 }
+    n=++cnt[m]; val[m,n]=secs
+    tasks[$2 SUBSEP $3]=1
+  } else if (result=="SKIPPED") {
+    skipped++
+  } else if (result=="STALL") {
+    stalled++
+  }
+}
+END {
+  # model lines, sorted by rate descending then model id ascending
+  nm=0
+  for (m in tries) order[++nm]=m
+  for (i=1;i<nm;i++) {
+    best=i
+    for (j=i+1;j<=nm;j++) {
+      r1=passes[order[best]]*100/tries[order[best]]
+      r2=passes[order[j]]*100/tries[order[j]]
+      if (r2>r1 || (r2==r1 && order[j]<order[best])) best=j
+    }
+    t=order[i]; order[i]=order[best]; order[best]=t
+  }
+  for (i=1;i<=nm;i++) {
+    m=order[i]; n=cnt[m]
+    for (a=1;a<=n;a++)
+      for (b=a+1;b<=n;b++)
+        if (val[m,b]<val[m,a]) { x=val[m,a]; val[m,a]=val[m,b]; val[m,b]=x }
+    if (n%2==1) med=val[m,(n+1)/2]
+    else med=int((val[m,n/2]+val[m,n/2+1])/2)
+    rate=int(passes[m]*100/tries[m])
+    printf "model %s tries %d pass %d rate %d%% median %ds\n", m, tries[m], passes[m], rate, med
+  }
+  # escalated: tasks (project+task) with at least one kept attempt row and no PASS
+  nt=0; ne=0
+  for (k in tasks) { nt++; if (!(k in passetask)) ne++ }
+  erate = nt>0 ? int(ne*100/nt) : 0
+  printf "escalated %d/%d %d%%\n", ne, nt, erate
+  printf "skipped %d\n", skipped+0
+  if (stalled>0) printf "stalled %d\n", stalled
+}
+' "$stats"
+
+awk '
+/"kind":"review"/ { total++; if ($0 ~ /"verdict":"GAMED"/) gamed++; if ($0 ~ /"verdict":"INCOMPLETE"/) incomplete++ }
+END {
+  g=gamed+0; t=total+0
+  r = t>0 ? int(g*100/t) : 0
+  printf "review gamed %d/%d %d%%\n", g, t, r
+  ic=incomplete+0
+  ri = t>0 ? int(ic*100/t) : 0
+  printf "review incomplete %d/%d %d%%\n", ic, t, ri
+}
+' "$audit"
+
+awk -F, '
+NR==1 && $1=="date" { next }
+NF<7 { next }
+{
+  result=$6; secs=$7+0
+  if ((result=="PASS" || result=="FAIL" || result=="RETRY-FAIL" || result=="RETRY-PASS" || result=="TIMEOUT") && secs < 3) dropped++
+}
+END { printf "dropped %d rows under 3s\n", dropped+0 }
+' "$stats"
+
+exit 0

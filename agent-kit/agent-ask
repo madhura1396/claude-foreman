@@ -1,0 +1,65 @@
+# agent-ask: send a read-only question about the current repo to a free OpenCode model.
+# usage: cd <repo> && bash ~/agent-kit/agent-ask "where is X handled and how?"
+#        bash ~/agent-kit/agent-ask --reset     (handoff skill: new question budget)
+# Prints at most ASK_MAX_LINES lines plus the path of the full log. Every answer line
+# must carry a path:line citation that points at a real file, or the answer is rejected.
+set -u
+KIT="${AGENT_KIT:-$HOME/agent-kit}"   # set AGENT_KIT to a snapshot copy when the repo being worked on is the kit itself
+LOG="${AGENT_KIT_LOG:-$HOME/agent-kit}"   # audit always lands in the real kit, even when KIT is a snapshot
+ASK_CAP=${ASK_CAP:-10}; ASK_MAX_LINES=${ASK_MAX_LINES:-30}
+g() { git -c core.hooksPath=/dev/null "$@"; }
+root="$(cd "$(g rev-parse --show-toplevel 2>/dev/null || pwd)" && pwd -P)"
+project=$(basename "$root")
+hash=$(printf '%s' "$root" | /usr/bin/shasum | cut -c1-8)
+countf="$HOME/.agent-kit/ask/$project-$hash.count"; mkdir -p "$(dirname "$countf")"
+
+if [ "${1:-}" = --reset ]; then rm -f "$countf"; echo "agent-ask: budget reset for $project"; exit 0; fi
+question="${*:-}"; [ -n "$question" ] || { echo "usage: agent-ask \"question\""; exit 2; }
+
+# Data policy: same tier logic and same lists as agent-run.
+tier=$(grep -m1 '^TIER=' "$root/.agent/config" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]'); tier=${tier:-private}
+case "$tier" in private) MODELS="$KIT/models.txt";; public) MODELS="$KIT/models-public.txt";; *) echo "ERROR: .agent/config TIER must be private or public"; exit 2;; esac
+model=$(grep -v '^\s*#' "$MODELS" | grep -v '^\s*$' | head -1)
+
+# Call cap per repo, reset by handoff.
+n=$(cat "$countf" 2>/dev/null || echo 0)
+audit() { printf '{"ts":"%s","kind":"ask","project":"%s","tier":"%s","model":"%s","call":%d,"result":"%s","secs":%d,"log":"%s"}\n' \
+  "$(date -u +%FT%TZ)" "$project" "$tier" "$model" "$1" "$2" "$3" "$4" >> "$LOG/audit.jsonl"; }
+if [ "$n" -ge "$ASK_CAP" ]; then
+  audit "$n" OVER_CAP 0 ""
+  echo "agent-ask: $n of $ASK_CAP questions used for $project since the last handoff. Refusing. Read the file yourself or run the handoff skill to reset."
+  exit 3
+fi
+n=$((n+1)); echo "$n" > "$countf"
+
+mkdir -p "$root/.agent/logs"
+log="$root/.agent/logs/$(date +%Y%m%d-%H%M%S)-ask.log"
+rules="You are answering a question about the repository in the current directory. Read files; never modify anything. Rules for the answer: at most $ASK_MAX_LINES lines; every line that states a fact about the code must end with a citation of the form path:line (repository-relative path, a line number), for example calc.py:12; no line without a citation except the first line, which is a one-sentence summary; no code blocks; no markdown headings; if you are not sure, say so on the line and still cite where you looked."
+strict="$rules IMPORTANT: your previous answer was rejected because it lacked path:line citations or cited files that do not exist. Cite only files you have opened, with their real paths."
+
+valid() { # file -> 0 if answer has >=1 citation and all cited paths exist
+  cites=$(grep -oE '[A-Za-z0-9_./-]+\.[A-Za-z0-9]+:[0-9]+' "$1" | cut -d: -f1 | sort -u)
+  [ -n "$cites" ] || return 1
+  while read -r p; do [ -f "$root/$p" ] || { echo "agent-ask: cited path does not exist: $p" >&2; return 1; }; done <<< "$cites"
+}
+
+t0=$(date +%s); result=REJECTED
+for try in 1 2; do
+  prompt="$rules"; [ "$try" = 2 ] && prompt="$strict"
+  OPENCODE_AGENT=plan gtimeout 300 bash "$KIT/worker" "$root" "$model" "$prompt
+
+QUESTION: $question" ask.sb > "$log.raw" 2>&1 </dev/null
+  # keep only the model's final text (drop tool chatter lines opencode prints)
+  sed -E 's/\x1b\[[0-9;]*m//g' "$log.raw" | grep -vE '^\s*$|^\s*(\||>|#|✱|→|Tool|Read |Grep |Glob |List |Bash )' | head -n "$ASK_MAX_LINES" > "$log"
+  if valid "$log"; then result=OK; break; fi
+done
+secs=$(( $(date +%s) - t0 ))
+{ echo "# agent-ask | $project | tier $tier | $model | call $n of $ASK_CAP | $result | ${secs}s"; echo "# Q: $question"; cat "$log"; } > "$log.tmp" && mv "$log.tmp" "$log"
+audit "$n" "$result" "$secs" "${log#$root/}"
+if [ "$result" = OK ]; then
+  tail -n +3 "$log"
+  echo "--- $n/$ASK_CAP asks used. Full log: ${log#$root/}"
+else
+  echo "agent-ask: no cited answer after 2 tries ($model). Raw output: ${log#$root/}.raw. Ask a narrower question or read the file yourself."
+  exit 4
+fi

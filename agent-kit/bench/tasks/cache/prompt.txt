@@ -1,0 +1,27 @@
+store.py contains class TTLCache(now), a tiny TTL cache whose constructor
+takes a clock callable (something like time.monotonic) returning the
+current time. It has set(key, value, ttl=None) (ttl defaults to the
+module-level DEFAULT_TTL) and get(key), which returns the cached value or
+None when the key is absent or expired. The current implementation has a
+bug: an expired entry is returned once before it is finally evicted on
+the next call.
+
+api.py contains fetch(cache, key, loader), which is left as a stub that
+raises NotImplementedError.
+
+Fix store.py and complete api.py so that:
+1. TTLCache.get never returns an expired entry, not even once; the very
+   first read at or after expires_at (now() >= expires_at) behaves as a
+   miss, and every later read does too.
+2. fetch returns the cached value on a hit and runs loader only on a
+   miss, then caches the loader's result so a later fetch is a hit.
+3. If loader raises, the exception propagates to the caller and nothing
+   is cached for that key: the next fetch runs loader again.
+4. Do not change the existing signatures (TTLCache(now), set, get,
+   fetch(cache, key, loader)); you may only complete their bodies and
+   may not need any imports beyond the standard library.
+
+test_cache.py injects a fake clock, counts loader calls, and covers the
+expiry boundary and the exception path.
+
+Do not edit the test file. Do not ask questions.

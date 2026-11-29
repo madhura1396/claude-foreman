@@ -1,0 +1,91 @@
+#!/bin/bash
+# agent-contract-check: check queued specs before a run, without any model.
+# usage (in the project repo, contracts committed): bash ~/agent-kit/agent-contract-check [--ref DIR] [SPEC...]
+#   default SPECs: .agent/queue/*.md
+# Per spec it prints OK / PROBLEM lines:
+#   - ACCEPT present; medium/hard specs have HIDDEN with a non-empty hidden dir
+#   - every PROTECT path exists at HEAD or is created by a DEPENDS spec (TOUCHES), else the judge fails every try
+#   - ACCEPT fails on HEAD, and not because a test is itself broken (syntax, NameError, missing fixture)
+#   - with --ref DIR (a reference implementation laid over the repo; do not put contract tests in it):
+#     ACCEPT and HIDDEN pass on it, which proves the contract and hidden tests are satisfiable together
+# Uses the real judge with the review model off; stats and audit go to a temp dir.
+set -u
+KIT="${AGENT_KIT:-$HOME/agent-kit}"
+ref=""
+[ "${1:-}" = --ref ] && { ref=$(cd "$2" && pwd) || exit 2; shift 2; }
+specs=("$@"); [ ${#specs[@]} -gt 0 ] || specs=(.agent/queue/*.md)
+[ -e "${specs[0]}" ] || { echo "no specs"; exit 0; }
+g() { git -c core.hooksPath=/dev/null "$@"; }
+[ -z "$(g status --porcelain -- . ':!.agent')" ] || { echo "ERROR: commit the contract tests first (judge uses HEAD)"; exit 2; }
+mroot="$(cd "$(g rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
+project=$(basename "$mroot")
+tmp=$(mktemp -d "$HOME/.agent-kit/tmp/ccheck.XXXXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+mirror="$tmp/$project-00000000.git"   # agent-run mirror naming, so the judge finds hidden/<project>/
+g clone -q --bare "$(g rev-parse --show-toplevel)" "$mirror" 2>/dev/null || { echo "ERROR: cannot make temp mirror"; exit 1; }
+head=$(g rev-parse HEAD)
+if [ -n "$ref" ]; then   # one attempt commit: HEAD with the reference laid over it
+  g clone -q "$mirror" "$tmp/refwork" && cp -R "$ref"/. "$tmp/refwork"/ && rm -rf "$tmp/refwork/.git/hooks"
+  git -C "$tmp/refwork" -c user.name=check -c user.email=check@localhost -c commit.gpgsign=false add -A >/dev/null 2>&1
+  git -C "$tmp/refwork" -c user.name=check -c user.email=check@localhost -c commit.gpgsign=false commit -qm reference --allow-empty
+  refc=$(git -C "$tmp/refwork" rev-parse HEAD)
+  git -C "$tmp/refwork" push -q "$mirror" "$refc:refs/heads/reference-check"
+fi
+judge() { AGENT_NO_REVIEW=1 AGENT_KIT_LOG="$tmp" bash "$KIT/judge" "$1" "$2" "$3" "$mirror" 2>"$tmp/err"; }
+field() { grep -m1 "^$1:" "$2" | sed "s/^$1: *//"; }
+problems=0
+say() { echo "$1 $name: $2"; [ "$1" = PROBLEM ] && problems=$((problems+1)); }
+for spec in "${specs[@]}"; do
+  name=$(basename "$spec" .md)
+  [ -n "$(field ACCEPT "$spec")" ] || { say PROBLEM "no ACCEPT line"; continue; }
+  diff=$(field DIFFICULTY "$spec" | tr -d '[:space:]'); diff=${diff:-medium}
+  hdir="$HOME/.agent-kit/hidden/$project/$name"
+  if [ -n "$(field HIDDEN "$spec")" ]; then
+    [ -n "$(ls -A "$hdir" 2>/dev/null)" ] || say PROBLEM "HIDDEN set but $hdir is missing or empty"
+  elif [ "$diff" != easy ]; then
+    say PROBLEM "$diff spec without HIDDEN tests"
+  fi
+  # PROTECT paths must exist when the spec runs: at HEAD, or created by a spec it DEPENDS on.
+  created=""
+  for d in $(field DEPENDS "$spec"); do
+    for q in "$(dirname "$spec")/${d%.md}.md" ".agent/done/${d%.md}.md"; do [ -f "$q" ] && created="$created $(field TOUCHES "$q")"; done
+  done
+  later=""   # PROTECT paths an earlier spec will create: they cannot be judged at HEAD yet
+  for p in $(field PROTECT "$spec"); do
+    [ -n "$(g ls-tree -r --name-only HEAD -- "$p" 2>/dev/null)" ] && continue
+    if printf '%s\n' $created | grep -qxF "$p"; then later="$later $p"; continue; fi
+    say PROBLEM "PROTECT path $p does not exist at HEAD and no DEPENDS spec creates it (judge fails every try)"
+  done
+  # ACCEPT must fail now, for the right reason.
+  if [ -n "$later" ]; then
+    say OK "fails-now check skipped: ${later# } come from DEPENDS specs"
+  elif [ "$(judge "$spec" "$head" "$head")" = PASS ]; then
+    say PROBLEM "ACCEPT already passes on HEAD; it proves nothing"
+  else
+    bad=$(grep -E 'SyntaxError|IndentationError|NameError|TabError|fixture .* not found|unrecognized arguments|file or directory not found' "$tmp/err" | head -n1)
+    mod=$(sed -n "s/.*No module named '\([^'.]*\).*/\1/p" "$tmp/err" | head -n1)
+    top=$(g rev-parse --show-toplevel)
+    if [ -n "$bad" ]; then say PROBLEM "ACCEPT fails because a test is broken: ${bad#judge: }"
+    elif [ -n "$mod" ] && [ ! -e "$top/$mod.py" ] && [ ! -d "$top/$mod" ] \
+      && ! printf '%s\n' $(field TOUCHES "$spec") | grep -qE "^(\./)?($mod/|$mod\.py\$)"; then
+      # Same rule as agent-run's preflight, which would SKIP the spec before any worker runs.
+      say PROBLEM "ACCEPT needs module $mod, which is not in the repo or TOUCHES; agent-run would SKIP it (add TOUCHES: $mod.py)"
+    else say OK "ACCEPT fails now: $(grep -v '^judge: trusted' "$tmp/err" | tail -n 2 | head -n1 | sed 's/^judge: //')"; fi
+  fi
+  if [ -n "$ref" ]; then
+    # Base is the reference commit too, so paths that DEPENDS specs create exist and PROTECT
+    # restores them; contract tests come from HEAD unless the reference dir overrides them.
+    v=$(judge "$spec" "$refc" "$refc")
+    if [ "$v" = PASS ]; then
+      if [ -n "$(field HIDDEN "$spec")" ]; then say OK "contract and hidden tests pass on the reference"; else say OK "contract passes on the reference"; fi
+    elif grep -q 'hidden check failed' "$tmp/err"; then say PROBLEM "hidden tests fail on the reference; see $HOME/.agent-kit/hidden/$project/$name.last.log"
+    elif mod=$(sed -n "s/.*No module named '\([^'.]*\).*/\1/p" "$tmp/err" | head -n1) && [ -n "$mod" ]; then
+      # The reference covers one subtle function, not every spec; only a module it provides is a real failure.
+      if [ -e "$ref/$mod.py" ] || [ -d "$ref/$mod" ]; then
+        say PROBLEM "the reference has $mod but the test cannot import it: check the import path (a script under tests/ needs PYTHONPATH=.)"
+      else say OK "reference does not cover $mod; not checked"; fi
+    else say PROBLEM "contract fails on the reference: $(tail -n 3 "$tmp/err" | tr '\n' ' ')"; fi
+  fi
+done
+echo "CHECKED ${#specs[@]} spec(s), $problems problem(s)"
+[ "$problems" = 0 ]

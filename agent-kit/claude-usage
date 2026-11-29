@@ -1,0 +1,46 @@
+#!/bin/bash
+# agent-kit/claude-usage: local Claude Code token use over 5h and 7d, read-only, no network.
+# Usage: bash agent-kit/claude-usage [--total]   (env: CLAUDE_PROJECTS_DIR, CLAUDE_USAGE_NOW)
+#   --total prints one all-time number (CLAUDE total N) so agent-mark can take exact differences
+#   --context prints the context the latest turn re-read (CLAUDE context N: input + cache read + cache write)
+# shortcut: --context reads the newest transcript, which is the live session unless another session wrote later
+# shortcut: token counts only; Claude plan limit percent is not readable from scripts, check /usage in Claude Code
+set -u
+dir=${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}
+[ -d "$dir" ] || { echo "CLAUDE unknown"; exit 0; }
+mode=${1:-}
+python3 -I -c '
+import glob, json, os, sys, time
+from datetime import datetime
+now = float(os.environ.get("CLAUDE_USAGE_NOW") or time.time())
+seen, a, b, total = set(), 0, 0, 0
+files = glob.glob(os.path.join(sys.argv[1], "*", "*.jsonl"))
+if sys.argv[2] == "--context":
+    ctx = None
+    for f in sorted(files, key=os.path.getmtime)[-1:]:
+        for line in open(f, errors="replace"):
+            try:
+                o = json.loads(line); u = o["message"]["usage"]
+                if o.get("type") == "assistant":
+                    ctx = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+            except Exception:
+                continue
+    print("CLAUDE context %s" % (ctx if ctx is not None else "unknown")); sys.exit(0)
+for f in files:
+    for line in open(f, errors="replace"):
+        try:
+            o = json.loads(line)
+            if o.get("type") != "assistant": continue
+            m = o["message"]; u = m["usage"]
+            t = datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).timestamp()
+            if m.get("id") in seen: continue
+            n = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens", "output_tokens"))
+        except Exception:
+            continue
+        seen.add(m.get("id"))
+        if t <= now: total += n
+        if now - 18000 < t <= now: a += n
+        if now - 604800 < t <= now: b += n
+print("CLAUDE total %d" % total if sys.argv[2] == "--total" else "CLAUDE 5h %d week %d" % (a, b))
+' "$dir" "$mode"
+exit 0

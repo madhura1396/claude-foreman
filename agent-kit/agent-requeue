@@ -1,0 +1,47 @@
+#!/bin/bash
+# agent-requeue: put a failed spec back in the queue.
+# usage (in the project repo): bash ~/agent-kit/agent-requeue NAME [--as NEWNAME] [--deps]
+#   --as NEWNAME  rename it (e.g. so it sorts after a fix spec); its hidden tests are copied to the
+#                 new name and DEPENDS lines in queued and failed specs are updated
+#   --deps        also requeue failed specs that depend on it, directly or transitively
+set -u
+[ $# -ge 1 ] || { echo "usage: agent-requeue NAME [--as NEWNAME] [--deps]"; exit 2; }
+name=${1%.md}; shift
+new=$name; deps=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --as) new=${2%.md}; shift 2;;
+    --deps) deps=1; shift;;
+    *) echo "unknown option $1"; exit 2;;
+  esac
+done
+[ -f ".agent/failed/$name.md" ] || { echo "ERROR: .agent/failed/$name.md not found"; exit 2; }
+[ ! -e ".agent/queue/$new.md" ] || { echo "ERROR: .agent/queue/$new.md already exists"; exit 2; }
+mroot="$(cd "$(git rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
+hroot="$HOME/.agent-kit/hidden/$(basename "$mroot")"
+mkdir -p .agent/queue
+mv ".agent/failed/$name.md" ".agent/queue/$new.md"
+echo "REQUEUED $name${new:+ as $new}"
+if [ "$new" != "$name" ]; then
+  if [ -d "$hroot/$name" ] && [ ! -e "$hroot/$new" ]; then cp -R "$hroot/$name" "$hroot/$new"; echo "HIDDEN copied to $hroot/$new"; fi
+  for f in .agent/queue/*.md .agent/failed/*.md; do
+    [ -f "$f" ] || continue
+    /usr/bin/sed -i '' -E "/^DEPENDS:/s/(^DEPENDS:|[[:space:]])$name(\.md)?([[:space:]]|$)/\1$new\3/g" "$f"
+  done
+fi
+if [ "$deps" = 1 ]; then
+  todo=" $name $new "
+  changed=1
+  while [ "$changed" = 1 ]; do
+    changed=0
+    for f in .agent/failed/*.md; do
+      [ -f "$f" ] || continue
+      for d in $(grep -m1 '^DEPENDS:' "$f" | sed 's/^DEPENDS: *//'); do
+        case "$todo" in *" ${d%.md} "*)
+          n=$(basename "$f" .md); mv "$f" ".agent/queue/$n.md"; echo "REQUEUED $n (depends on ${d%.md})"
+          todo="$todo$n "; changed=1; break;;
+        esac
+      done
+    done
+  done
+fi
