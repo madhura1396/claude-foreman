@@ -5,7 +5,6 @@ agent-kit/HANDOFF.md export-ignore
 agent-kit/PROGRESS.md export-ignore
 publish-public export-ignore
 assets/demo-costs.* export-ignore
-assets/how-it-ran.html export-ignore
 assets/replay.py export-ignore
 assets/scoreboard.py export-ignore
 assets/demo.tape export-ignore

@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Who Did The Work</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: one column of steps in time order; each step sits in the lane of whoever did it (Claude left, Go right). */
+:root {
+  --bg: #f6f7fb; --panel: #ffffff; --fg: #1b1f2e; --muted: #626a82; --line: #dde1ec;
+  --claude: #c4612f; --claude-soft: #fbe9df; --go: #1f8a5c; --go-soft: #dcf3e8;
+  --judge: #3a5bd9; --judge-soft: #e3e9ff; --house: #8a8fa3; --house-soft: #eef0f5;
+  --display: "Space Grotesk", system-ui, sans-serif; --body: "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #12141c; --panel: #1a1d28; --fg: #e8eaf2; --muted: #9aa1b8; --line: #2b3042;
+  --claude: #f08a56; --claude-soft: #3a2419; --go: #4cc994; --go-soft: #163326;
+  --judge: #8aa2ff; --judge-soft: #1e2648; --house: #9aa0b4; --house-soft: #242836; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #12141c; --panel: #1a1d28; --fg: #e8eaf2; --muted: #9aa1b8; --line: #2b3042;
+  --claude: #f08a56; --claude-soft: #3a2419; --go: #4cc994; --go-soft: #163326;
+  --judge: #8aa2ff; --judge-soft: #1e2648; --house: #9aa0b4; --house-soft: #242836; color-scheme: dark }
+body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 980px; margin: 0 auto; padding-block: 28px 56px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  display: grid; gap: 22px; }
+h1 { font-family: var(--display); font-size: clamp(26px, 4vw, 36px); margin: 0; text-wrap: balance; letter-spacing: -0.01em; }
+h2 { font-family: var(--display); font-size: 20px; margin: 0; }
+.lede { color: var(--muted); max-width: 66ch; margin: 6px 0 0; }
+.ask { font-family: var(--mono); font-size: 13px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; color: var(--muted); }
+.meters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); padding-block: 8px; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+.meter { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
+.meter .k { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.meter .v { font-family: var(--display); font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.meter.c .v { color: var(--claude); } .meter.g .v { color: var(--go); }
+.controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+button { font: 600 14px var(--body); border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); padding: 8px 14px; cursor: pointer; }
+button.primary { background: var(--claude); border-color: var(--claude); color: #fff; }
+button:focus-visible { outline: 3px solid var(--judge); outline-offset: 2px; }
+.hint { color: var(--muted); font-size: 13px; }
+.lanes-head, .row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.lanes-head div { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600; padding-bottom: 6px; border-bottom: 2px solid; }
+.lanes-head .lc { color: var(--claude); border-color: var(--claude); }
+.lanes-head .lg { color: var(--go); border-color: var(--go); }
+.timeline { display: grid; gap: 6px; }
+.row { transition: opacity .35s, transform .35s; }
+.row.pending { opacity: 0.15; transform: translateY(4px); }
+.row.now .card { box-shadow: 0 0 0 2px var(--fg); }
+.card { border-radius: 8px; padding: 8px 12px; display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.card .who { font: 600 12px var(--mono); white-space: nowrap; }
+.card .what { flex: 1; min-width: 0; }
+.card .tok { font: 12px var(--mono); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.claude .card { background: var(--claude-soft); } .claude .who { color: var(--claude); }
+.house .card { background: var(--house-soft); } .house .who { color: var(--house); }
+.go .card { background: var(--go-soft); grid-column: 2; } .go .who { color: var(--go); }
+.judge .card { background: var(--judge-soft); grid-column: 2; } .judge .who { color: var(--judge); }
+.wait { grid-column: 1; border-left: 3px dashed var(--claude); margin-left: 14px; padding-left: 10px; color: var(--muted); font-size: 12px; align-self: stretch; display: flex; align-items: center; }
+.tag { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 99px; background: var(--house); color: var(--panel); margin-left: 6px; }
+.compare { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; display: grid; gap: 12px; }
+.tablewrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th:first-child, td:first-child { text-align: left; }
+thead th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.win { color: var(--go); font-weight: 600; }
+.verdict { display: grid; gap: 8px; max-width: 70ch; }
+.verdict p { margin: 0; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+.tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.tabs button { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 10px 6px; margin-right: 12px; }
+.tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--claude); }
+[role="tabpanel"] { display: grid; gap: 22px; }
+[role="tabpanel"][hidden] { display: none; }
+.bars { display: grid; gap: 16px; }
+.bar-task { display: grid; gap: 5px; }
+.bar-task .name { font-weight: 600; }
+.bar-task .name small { font-weight: 400; color: var(--muted); }
+.bar { display: grid; grid-template-columns: 110px 1fr; gap: 10px; align-items: center; font-size: 13px; }
+.bar .lab { color: var(--muted); }
+.bar .track { min-width: 0; }
+.bar .fill { height: 22px; border-radius: 5px; display: flex; align-items: center; padding-left: 8px; font: 600 12px var(--mono); color: #fff; white-space: nowrap; min-width: max-content; }
+.fill.f { background: var(--go); } .fill.a { background: var(--claude); }
+.note { color: var(--muted); font-size: 13px; }
+@media (max-width: 640px) {
+  .meters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bar { grid-template-columns: 1fr; gap: 2px; }
+  .card { flex-wrap: wrap; } .card .what { flex-basis: 100%; order: 3; }
+}
+@media (prefers-reduced-motion: reduce) { .row { transition: none; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Who did the work: Claude or the Go worker?</h1>
+    <p class="lede">Real runs of claude-foreman against plain Claude Code. Claude (the expensive manager) plans and checks. Go workers (cheap OpenCode models) write the code.</p>
+  </header>
+  <div class="tabs" role="tablist" aria-label="Project size">
+    <button role="tab" id="t-small" aria-controls="p-small" aria-selected="true">Small feature (todo app)</button>
+    <button role="tab" id="t-large" aria-controls="p-large" aria-selected="false" tabindex="-1">Large features (Django)</button>
+  </div>
+
+  <div role="tabpanel" id="p-large" aria-labelledby="t-large" hidden>
+    <p class="lede" style="margin:0">Three real merged Django pull requests of 340 to 490 lines, in a codebase of about 500k lines. Each side got the code from just before the PR (no git history) with the PR's docs as the spec. Each was graded by the PR's own tests, which neither side saw.</p>
+    <div class="meters" style="position: static">
+      <div class="meter g"><div class="k">Less Claude used</div><div class="v">40%</div></div>
+      <div class="meter c"><div class="k">Claude cost, foreman / alone</div><div class="v" style="font-size: clamp(18px, 4vw, 26px)">$3.21 / $5.04</div></div>
+      <div class="meter"><div class="k">New tests passed (both)</div><div class="v">924 / 929</div></div>
+      <div class="meter g"><div class="k">Go tokens (outside Claude)</div><div class="v">2.25M</div></div>
+    </div>
+    <section class="compare">
+      <h2>Claude usage per feature (input-equivalent tokens)</h2>
+      <div class="bars" id="bars"></div>
+      <p class="note">Input-equivalent: input 1x, cache writes 1.25x, cache reads 0.1x, output 5x, roughly what counts against your Claude allowance.</p>
+    </section>
+    <section class="compare">
+      <h2>Every task, side by side</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Task</th><th>Lines in real PR</th><th>foreman: tests</th><th>foreman: Claude</th><th>alone: tests</th><th>alone: Claude</th></tr></thead>
+          <tbody>
+            <tr><td>Async session engines</td><td>419</td><td>259/259</td><td class="win">194k · $0.73</td><td>259/259</td><td>249k · $0.99</td></tr>
+            <tr><td>Form rendering via templates (37 files)</td><td>492</td><td>6/8</td><td class="win">348k · $1.32</td><td class="win">8/8</td><td>555k · $2.02</td></tr>
+            <tr><td>Functional indexes</td><td>341</td><td class="win">659/662</td><td class="win">280k · $1.16</td><td>657/662</td><td>574k · $2.03</td></tr>
+            <tr><td>Bug: django-11283 (SWE-bench Lite)</td><td>30</td><td>solved</td><td>92k · $0.38</td><td>solved</td><td class="win">48k · $0.20</td></tr>
+            <tr><td>Bug: django-11564 (SWE-bench Lite)</td><td>31</td><td>solved</td><td>71k · $0.30</td><td>solved</td><td class="win">58k · $0.24</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="verdict">
+        <p><strong>The bigger the job, the more foreman saves.</strong> On the two biggest features Claude alone used about twice the Claude. In foreman, Go workers wrote the code and Claude only wrote specs and hidden tests. No previously passing test broke on either side.</p>
+        <p><strong>On small bug fixes it loses.</strong> A 30-line fix costs about as much to specify as to write, so foreman used 1.5x to 2x the Claude.</p>
+        <p><strong>Its 2 missed form tests are fixed in the kit.</strong> One worker wrote both a feature and its own tests, and the tests passed while a deprecation warning was never raised. The kit now refuses specs where one worker writes both. Test writers also get the full 10-minute limit now, after 5 of 8 timed out at 5 minutes.</p>
+        <p class="note">Caveats: 3 features and 2 bugs from one repo, run once each. The models may have seen these Django changes in training, which helps both sides equally. foreman took 30 to 60 minutes per feature; Claude alone took about 5.</p>
+      </div>
+    </section>
+  </div>
+
+  <div role="tabpanel" id="p-small" aria-labelledby="t-small">
+  <div class="ask">You asked: "Build a command-line todo app in Python: add, list, done, delete, clear-done, JSON storage, stable ids, error cases, unittest tests."</div>
+
+  <div class="meters" aria-live="polite">
+    <div class="meter c"><div class="k">Claude calls</div><div class="v" id="m-cc">16</div></div>
+    <div class="meter c"><div class="k">Claude tokens read</div><div class="v" id="m-ct">679k</div></div>
+    <div class="meter g"><div class="k">Go calls</div><div class="v" id="m-gc">10</div></div>
+    <div class="meter g"><div class="k">Go tokens</div><div class="v" id="m-gt">56k</div></div>
+  </div>
+
+  <div class="controls">
+    <button class="primary" id="play">▶ Play the run</button>
+    <button id="all">Show all</button>
+    <span class="hint">About 25 seconds. The real run took about 6 minutes.</span>
+  </div>
+  <div class="legend">
+    <span style="--c: var(--claude)">Claude doing real work</span>
+    <span style="--c: var(--house)">Claude housekeeping</span>
+    <span style="--c: var(--go)">Go worker writing code</span>
+    <span style="--c: var(--judge)">Judge (a script, no model, free)</span>
+  </div>
+
+  <section>
+    <div class="lanes-head"><div class="lc">Claude (manager)</div><div class="lg">Go worker + judge</div></div>
+    <div class="timeline" id="timeline"></div>
+  </section>
+
+  <section class="compare">
+    <h2>Same request, two ways</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th></th><th>claude-foreman</th><th>Claude alone</th></tr></thead>
+        <tbody>
+          <tr><td>Claude calls</td><td>16</td><td class="win">5</td></tr>
+          <tr><td>Claude cost</td><td>$0.62</td><td class="win">$0.41</td></tr>
+          <tr><td>Go calls</td><td>10</td><td>0</td></tr>
+          <tr><td>Go tokens (about $0.02 at API rates, $0 extra on the flat Go plan)</td><td>56k</td><td>0</td></tr>
+          <tr><td>Who wrote todo.py</td><td>Go worker</td><td>Claude</td></tr>
+          <tr><td>Tests checking the code</td><td class="win">20 + hidden</td><td>8</td></tr>
+          <tr><td>Checked by someone other than the author</td><td class="win">Yes (judge)</td><td>No</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="verdict">
+      <p><strong>On this small feature, Claude alone was cheaper.</strong> The Go worker wrote all the code for almost nothing, but the manager made 16 calls instead of 5.</p>
+      <p><strong>The grey rows are the fix.</strong> 9 of the manager's 16 calls were housekeeping: committing, checking, writing notes. Each call re-reads about 45k tokens of context, so housekeeping costs as much as real work. Moving those steps into the kit's scripts would bring the manager to about 6 calls, close to Claude alone, with the extra tests and the independent judge on top.</p>
+      <p><strong>Update:</strong> that move is now built (<code>agent-run --ship</code> plus a lean <code>agent-manager</code> launch) and cut the manager to 8 calls and $0.45. But Claude alone on the same lean launch costs $0.24. On a feature this small, Claude alone stays cheaper; see the Large features tab for where foreman wins.</p>
+    </div>
+  </section>
+  </div>
+</div>
+
+<script>
+// Real data from the todo run's logs (claude -p stream-json) and the worker's OpenCode log, 2026-11-29.
+// Claude rows: ctx = tokens that call re-read. Go rows: tokens = input + output + reasoning.
+const steps = [
+  {lane:"claude", who:"Claude #1", what:"Reads the project and loads the delegate playbook", ctx:33},
+  {lane:"claude", who:"Claude #2", what:"Checks the kit config and the job queue", ctx:39},
+  {lane:"claude", who:"Claude #3", what:"Writes the tests the worker must pass, plus hidden tests the worker never sees", ctx:39},
+  {lane:"claude", who:"Claude #4", what:"Writes the job card (spec): what to build and the edge cases", ctx:44},
+  {lane:"house", who:"Claude #5", what:"Runs the tests and commits them", ctx:46},
+  {lane:"house", who:"Claude #6", what:"Runs the tests again: they fail, as they should before any code", ctx:46},
+  {lane:"house", who:"Claude #7", what:"Commits the tests", ctx:46},
+  {lane:"house", who:"Claude #8", what:"Runs the kit's spec checker", ctx:46},
+  {lane:"claude", who:"Claude #9", what:"Shows the plan: which model, how many tokens", ctx:46},
+  {lane:"claude", who:"Claude #10", what:"Hands the job to the Go worker, then waits (one command, no Claude tokens while waiting)", ctx:47, handoff:true},
+  {lane:"go", who:"Go #1", what:"Reads the job card and the tests", tok:6.3},
+  {lane:"go", who:"Go #2", what:"Looks around the repo and plans (mostly thinking)", tok:14.9},
+  {lane:"go", who:"Go #3", what:"Writes todo.py (192 lines) in one go", tok:22.3},
+  {lane:"go", who:"Go #4", what:"Runs the tests: all 20 pass", tok:1.6},
+  {lane:"go", who:"Go #5", what:"Tries tricky input by hand (quotes, brackets)", tok:1.4},
+  {lane:"go", who:"Go #6", what:"More hand tests (tabs, odd text)", tok:1.8},
+  {lane:"go", who:"Go #7", what:"Checks corrupt-file handling", tok:3.0},
+  {lane:"go", who:"Go #8", what:"Checks error messages for bad ids", tok:2.6},
+  {lane:"go", who:"Go #9", what:"Final test run, tree clean", tok:1.6},
+  {lane:"go", who:"Go #10", what:"Reports done", tok:0.9},
+  {lane:"judge", who:"Judge", what:"Fresh copy, original tests restored: 20 tests PASS, hidden tests PASS. Commit kept."},
+  {lane:"house", who:"Claude #11", what:"Reads the result and checks the commits", ctx:47},
+  {lane:"house", who:"Claude #12", what:"Shows recent commits", ctx:47},
+  {lane:"house", who:"Claude #13", what:"Writes project notes (STATE.md)", ctx:47},
+  {lane:"house", who:"Claude #14", what:"Checks the notes file", ctx:48},
+  {lane:"house", who:"Claude #15", what:"Commits the notes", ctx:48},
+  {lane:"claude", who:"Claude #16", what:"Reports back to you", ctx:48},
+];
+// Go step names summarise each request's tool calls in the worker log; counts and tokens are exact.
+const tl = document.getElementById("timeline");
+const rows = steps.map(s => {
+  const r = document.createElement("div");
+  r.className = "row " + s.lane;
+  const tok = s.ctx ? `re-read ${s.ctx}k` : s.tok ? `${s.tok}k tokens` : "free";
+  const tag = s.lane === "house" ? '<span class="tag">housekeeping</span>' : "";
+  const card = `<div class="card"><span class="who">${s.who}</span><span class="what">${s.what}${tag}</span><span class="tok">${tok}</span></div>`;
+  const left = s.lane === "go" || s.lane === "judge";
+  r.innerHTML = left ? `<div class="wait">Claude waiting</div>${card}` : card;
+  tl.appendChild(r);
+  return r;
+});
+const fmt = n => n >= 10 ? Math.round(n) + "k" : n.toFixed(1) + "k";
+const el = id => document.getElementById(id);
+function setMeters(upto) {
+  let cc = 0, ct = 0, gc = 0, gt = 0;
+  steps.slice(0, upto).forEach(s => {
+    if (s.ctx) { cc++; ct += s.ctx; }
+    if (s.tok) { gc++; gt += s.tok; }
+  });
+  el("m-cc").textContent = cc; el("m-ct").textContent = fmt(ct);
+  el("m-gc").textContent = gc; el("m-gt").textContent = fmt(gt);
+}
+let timer = null;
+function showAll() {
+  clearTimeout(timer);
+  rows.forEach(r => r.classList.remove("pending", "now"));
+  setMeters(steps.length);
+}
+function play() {
+  clearTimeout(timer);
+  rows.forEach(r => { r.classList.add("pending"); r.classList.remove("now"); });
+  setMeters(0);
+  let i = 0;
+  const tick = () => {
+    if (i > 0) rows[i - 1].classList.remove("now");
+    if (i >= rows.length) return;
+    rows[i].classList.remove("pending"); rows[i].classList.add("now");
+    setMeters(i + 1);
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
+      rows[i].scrollIntoView({block: "nearest", behavior: "smooth"});
+    const s = steps[i]; i++;
+    timer = setTimeout(tick, s.handoff ? 1800 : s.lane === "go" ? 600 : 850);
+  };
+  tick();
+}
+el("play").addEventListener("click", play);
+el("all").addEventListener("click", showAll);
+showAll();
+
+// Large features tab: bench results from agent-kit/bench/swe (PROGRESS.md, 2026-11-30).
+const large = [
+  ["Async session engines", "419 lines", 194, 0.73, 249, 0.99],
+  ["Form rendering via templates", "492 lines, 37 files", 348, 1.32, 555, 2.02],
+  ["Functional indexes", "341 lines", 280, 1.16, 574, 2.03],
+];
+const maxK = 574;
+el("bars").innerHTML = large.map(([n, sz, fk, fc, ak, ac]) => `
+  <div class="bar-task"><div class="name">${n} <small>${sz}</small></div>
+    <div class="bar"><span class="lab">claude-foreman</span><div class="track"><div class="fill f" style="width:${fk / maxK * 100}%">${fk}k · $${fc.toFixed(2)}</div></div></div>
+    <div class="bar"><span class="lab">Claude alone</span><div class="track"><div class="fill a" style="width:${ak / maxK * 100}%">${ak}k · $${ac.toFixed(2)}</div></div></div>
+  </div>`).join("");
+
+// Tabs: click or arrow keys; the URL hash keeps the choice on reload and in shared links.
+const tabs = [...document.querySelectorAll('[role="tab"]')];
+function select(t, focus) {
+  tabs.forEach(b => {
+    const on = b === t;
+    b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1;
+    el(b.getAttribute("aria-controls")).hidden = !on;
+  });
+  if (focus) t.focus();
+  history.replaceState(null, "", t.id === "t-large" ? "#large" : "#small");
+}
+tabs.forEach((b, i) => {
+  b.addEventListener("click", () => select(b));
+  b.addEventListener("keydown", e => {
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      select(tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length], true);
+    }
+  });
+});
+if (location.hash === "#large") select(el("t-large"));
+</script>

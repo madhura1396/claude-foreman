@@ -23,6 +23,8 @@ you ──> Claude Code (manager) ── writes ──> .agent/queue/*.md   (spe
 
 ## Results
 
+**[See the interactive comparison: who did the work, Claude or the cheap models](https://madhura1396.github.io/claude-foreman/assets/how-it-ran.html)**: a step-by-step replay of a small run, and the large Django features side by side.
+
 Measured A/B against plain Claude Code on the same lean launch, graded by tests neither side wrote.
 
 **Large features in a large repo** (Django, ~500k lines). Three real merged Django PRs of 340 to 490 lines. Each side got the pre-PR code with no git history and the PR's docs as the spec, and was graded by the PR's own tests:
