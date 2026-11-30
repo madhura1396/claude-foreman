@@ -11,3 +11,4 @@ assets/scoreboard.py export-ignore
 assets/demo.tape export-ignore
 assets/demo-rc.sh export-ignore
 agent-kit/agent-run-snap export-ignore
+agent-kit/tests/test_snap.sh export-ignore
