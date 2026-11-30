@@ -2,7 +2,9 @@
 
 **Claude plans. Cheap models write the code. A judge they cannot touch decides.**
 
-![demo: the judge rejects eight hand-made cheats, then a cheap model codes a spec and passes on try 1](assets/demo.gif)
+[![On three real Django features, claude-foreman used 40% less Claude than Claude alone for the same passing tests; then a replay shows Claude and the Go worker side by side](assets/compare.gif)](https://madhura1396.github.io/claude-foreman/assets/how-it-ran.html)
+
+*Click for the interactive version.*
 
 Cheap coding models are fast and nearly free, but they cheat. In our early runs one worker installed a `sys.settrace` hook to skip a failing assert, and another put a fake `shasum` on `PATH`. claude-foreman makes them safe to use: Claude Code acts as the manager and writes job cards with a test that proves the job is done. OpenCode workers do the coding inside a kernel sandbox. A plain shell-script judge re-runs the test in its own clean clone, and the worker never gets to grade itself.
 
@@ -48,6 +50,8 @@ Reproduce it with `agent-kit/bench/swe` (`swe.py feature <django sha>`, then `ru
 | Self-graded specs | refused: a worker never writes both the tests and the code they check |
 
 ## What makes it different
+
+![the judge rejects eight hand-made cheats, then a cheap model codes a spec and passes on try 1](assets/demo.gif)
 
 - **The worker never decides PASS.** Only the judge does, from its own clone, with protected test files restored from the base commit.
 - **Hidden holdout tests.** Claude writes tests the worker never sees, so passing the visible test is not enough.
