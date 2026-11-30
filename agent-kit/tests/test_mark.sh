@@ -1,7 +1,7 @@
 #!/bin/bash
 # Test claude-usage --total and agent-mark: exact phase deltas from a fixture Claude log.
 set -u
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/mark-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 fails=0
 check() { if [ "$2" = 0 ]; then echo "ok: $1"; else echo "FAIL: $1" >&2; fails=$((fails+1)); fi; }

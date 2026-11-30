@@ -4,7 +4,7 @@
 # Local repo and bare mirror only; no model or network.
 set -u
 export LC_ALL=C
-real=$(cd "$(dirname "$0")/../.." && pwd)
+real=$(cd "$(dirname "$0")/../.." && pwd -P)
 judge="$real/agent-kit/judge"
 [ -f "$judge" ] || { echo "FAIL: missing $judge" >&2; exit 1; }
 
@@ -107,6 +107,14 @@ mkdir -p "$HOME/.agent-kit/hidden/spendy/rev"; printf 'exit 0\n' > "$HOME/.agent
 spec="$tmp/rev.md"; printf 'task\nACCEPT: true\nHIDDEN: %s\nPROTECT: tests/test_x.py\nDIFFICULTY: hard\n' "$H" > "$spec"
 out=$(cd "$tmp/cwd" && bash "$judge" "$spec" "$c2" "$c2" "$tmp/spendy-1a2b3c4d.git" 2>"$tmp/err"); err=$(cat "$tmp/err")
 [ "$out" = PASS ] && has "$err" "review skipped (protected contract and hidden tests passed)"; check "review skipped after contract + hidden pass (got '$out': $err)" $?
+
+# 11. REVIEW=1: a test-writer attempt (only test files changed) skips the review model
+echo u > "$work/tests/test_y.py"; g add -A; g commit -qm testwriter
+c3=$(g rev-parse HEAD)
+/usr/bin/git -C "$tmp/spendy-1a2b3c4d.git" fetch -q "$work" "+refs/heads/*:refs/heads/*"
+spec="$tmp/tw.md"; printf 'task\nACCEPT: true\nTOUCHES: tests/test_y.py\nDIFFICULTY: easy\n' > "$spec"
+out=$(cd "$tmp/cwd" && bash "$judge" "$spec" "$c2" "$c3" "$tmp/spendy-1a2b3c4d.git" 2>"$tmp/err"); err=$(cat "$tmp/err")
+[ "$out" = PASS ] && has "$err" "review skipped (test-writer: only test files changed)"; check "test-writer attempt skips review (got '$out': $err)" $?
 
 [ "$fails" = 0 ] || { echo "$fails failed" >&2; exit 1; }
 echo PASS

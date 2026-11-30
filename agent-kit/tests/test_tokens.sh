@@ -2,7 +2,7 @@
 # Test agent-kit/tokens: sums step_finish tokens of an OpenCode JSON log.
 set -u
 export LC_ALL=C
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tokens-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 fail=0

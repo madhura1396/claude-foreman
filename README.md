@@ -21,14 +21,29 @@ you ──> Claude Code (manager) ── writes ──> .agent/queue/*.md   (spe
                                          still failing: ESCALATED to Claude
 ```
 
-## Results so far
+## Results
 
-| | |
+Measured A/B against plain Claude Code on the same lean launch, graded by tests neither side wrote.
+
+**Large features in a large repo** (Django, ~500k lines). Three real merged Django PRs of 340 to 490 lines. Each side got the pre-PR code with no git history and the PR's docs as the spec, and was graded by the PR's own tests:
+
+| Feature | foreman: Claude used | Claude alone | Tests passed (foreman / alone) |
+|---|---|---|---|
+| Async session engines | **194k, $0.73** | 249k, $0.99 | 259/259 / 259/259 |
+| Template-based form rendering (37 files) | **348k, $1.32** | 555k, $2.02 | 6/8 / 8/8 |
+| Functional indexes | **280k, $1.16** | 574k, $2.03 | 659/662 / 657/662 |
+| **Total** | **822k, $3.21** | 1,378k, $5.04 | 924/929 / 924/929 |
+
+**40% less Claude for the same number of passing tests.** Cheap OpenCode Go workers wrote the code, about 2.25M tokens, all outside your Claude quota. No previously passing test broke on either side.
+
+**Small changes don't pay.** On a small CLI app and on two SWE-bench Lite bugs, foreman used 1.5x to 2x the Claude of a direct fix. Writing the spec costs about as much as writing the fix. Use it for bulky work, not one-line bugs.
+
+Reproduce it with `agent-kit/bench/swe` (`swe.py feature <django sha>`, then `run.sh <task ids>`).
+
+| Safety | |
 |---|---|
-| First-try pass rate, last live runs | **17 / 17** specs, on new and existing code |
-| Projects | greenfield web app, a Web Push server (RFC 8291 crypto), a refactor of an untested existing repo |
 | Cheating attempts caught by the judge | every one in `redteam` and the judge tests (settrace hooks, fake binaries on PATH, stdlib shadowing, spec tampering, pytest conftest hooks, `os._exit`, edited tests) |
-| Claude cost against a direct build | about break-even with a fresh manager session. Honest number: it does not save money yet on small, risky features. It saves your Claude quota on bulky, low-risk code. |
+| Self-graded specs | refused: a worker never writes both the tests and the code they check |
 
 ## What makes it different
 
@@ -67,8 +82,10 @@ Then in any project:
 ```bash
 cd your-project && git switch -c feat/thing
 bash ~/agent-kit/agent-init      # .agent/ folders, AGENTS.md, headless allowlist
-claude                           # ask for a feature; Claude writes specs and runs the queue
+bash ~/agent-kit/agent-manager "add CSV export to the report page"
 ```
+
+`agent-manager` starts a lean headless Claude manager: no MCP servers or user plugins, with the kit loaded as a plugin. That halves the context every call re-reads. It hands off to the workers with one `agent-run --ship` call and prints the Claude calls, tokens and cost at the end. You can also just run `claude` and ask for the feature.
 
 Edit `agent-kit/models.txt` to pick your worker models (top to bottom).
 
@@ -76,12 +93,13 @@ Edit `agent-kit/models.txt` to pick your worker models (top to bottom).
 
 | Script | What it does |
 |---|---|
-| `agent-run` / `agent-run-par` | Run the queue: plan, budget check, worker, commit, judge, retry, escalate |
+| `agent-manager` | One feature request through a lean headless Claude manager, with its cost printed |
+| `agent-run --ship` / `agent-run-par` | Commit the contract tests, check them, then run the queue: worker, commit, judge, retry, escalate |
 | `judge` | Decide PASS or FAIL in a clean clone. No model involved |
 | `review` | Optional second-model honesty check of a passing diff |
 | `agent-ask` | Read-only cheap model answers "where is X" with real `path:line` citations |
 | `agent-contract-check` | Check specs before spending: ACCEPT fails now, hidden tests run, optional reference |
-| `agent-plan`, `budget`, `route` | Plan before spend, read the Go meter, order models by cost per success |
+| `agent-plan`, `budget`, `route` | Plan before spend, read the Go meter, order models by cost per success (`touch ~/.agent-kit/budget-off` disables the guard) |
 | `redteam` | Prove the judge cannot be fooled, with hand-made cheating attempts |
 | `agent-requeue`, `report`, `tokens`, `ratio` | Requeue failures, summarise runs, measure who wrote what |
 
@@ -89,6 +107,6 @@ Tests: `for t in agent-kit/tests/test_*.sh; do bash "$t"; done`
 
 ## Status
 
-Working, tested live on three projects, macOS only. Feedback and issues welcome.
+Working, tested live on four projects and the Django benchmark above, macOS only. Feedback and issues welcome.
 
 MIT licensed.

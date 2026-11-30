@@ -5,7 +5,7 @@
 # worker error still aborts with exit 3. Stub worker and judge; no model, network or real kit.
 set -u
 export LC_ALL=C
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bad-model-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 fails=0

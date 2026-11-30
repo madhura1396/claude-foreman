@@ -59,6 +59,9 @@ for spec in .agent/queue/*.md; do
 done
 echo "TOTAL first $tf | max $tm"
 
+# The override must reach the plan too: a manager that sees STOP here waits, even though --go would run.
+[ -f "$HOME/.agent-kit/budget-off" ] && AGENT_BUDGET_OFF=1   # persistent override: the user turned every Go budget guard off; rm the file to restore
+if [ "${AGENT_BUDGET_OFF:-}" = 1 ]; then echo "BUDGET OFF (AGENT_BUDGET_OFF=1 override)"; echo "RUN NOW ${names[*]}"; exit 0; fi
 # budget finds the key itself (env var or OpenCode's credential store); ask it first.
 bscript="$KIT/budget"; [ -f "$bscript" ] || bscript="$(dirname "$0")/budget"
 b=$(bash "$bscript")

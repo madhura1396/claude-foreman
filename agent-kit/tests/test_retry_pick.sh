@@ -1,7 +1,7 @@
 #!/bin/bash
 # Test retry-pick: best pass rate over >=5 judged tries among worker models, skipping excluded ones.
 set -u
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/rpick-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 fail=0
 want() { got=$(bash "$kit/retry-pick" "$tmp/models.txt" "$tmp/stats.csv" "$2"); [ "$got" = "$1" ] || { echo "FAIL: exclude '$2' -> '$got', want '$1'"; fail=1; }; }

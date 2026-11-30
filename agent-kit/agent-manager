@@ -1,0 +1,41 @@
+#!/bin/bash
+# agent-manager: run one feature request through a lean headless Claude manager, then print its cost.
+# usage (in a repo prepared by agent-init, on a feature branch): bash ~/agent-kit/agent-manager "request"
+# Lean: project settings only, no MCP servers, no user plugins; the kit's skills and hooks load as a
+# plugin. Every manager call re-reads its context, so this halves Claude's cost per call (33k -> 18k).
+# env: AGENT_MANAGER_BUDGET (USD cap, default 5), AGENT_MANAGER_MODEL (default: your Claude Code default),
+#      AGENT_BUDGET_OFF=1 is passed through to the session and its agent-run.
+set -u
+kit=$(cd "$(dirname "$0")" && pwd -P)   # -P: the plugin root is the kit's real parent, not ~
+[ $# -ge 1 ] && [ -n "$1" ] || { echo "usage: agent-manager \"feature request\""; exit 2; }
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "ERROR: not in a git repo"; exit 2; }
+[ -f .claude/settings.json ] || { echo "ERROR: run bash ~/agent-kit/agent-init first"; exit 2; }
+mkdir -p .agent/logs
+log=".agent/logs/manager-$(date +%Y%m%d-%H%M%S).jsonl"
+bash "$kit/agent-mark" spec-start >/dev/null 2>&1   # its context warning would describe whichever session is newest, not this one
+note="(Started by agent-manager: a lean headless session; spec-start is already marked. Hand off with one call: bash ~/agent-kit/agent-run --ship, in the foreground with a 3600000 ms timeout: a backgrounded run ends and resumes the session, which costs extra calls.)"
+model=(); [ -n "${AGENT_MANAGER_MODEL:-}" ] && model=(--model "$AGENT_MANAGER_MODEL")
+BASH_DEFAULT_TIMEOUT_MS=3600000 BASH_MAX_TIMEOUT_MS=3600000 \
+  claude -p "$1"$'\n\n'"$note" --settings .claude/settings.json --setting-sources project,local --strict-mcp-config \
+  --plugin-dir "$(dirname "$kit")" --output-format stream-json --verbose \
+  --max-budget-usd "${AGENT_MANAGER_BUDGET:-5}" ${model[@]+"${model[@]}"} < /dev/null > "$log" 2> "${log%.jsonl}.err"
+rc=$?
+/usr/bin/python3 - "$log" <<'EOF'
+import json, sys
+calls, res = set(), {}
+for line in open(sys.argv[1]):
+    try: m = json.loads(line)
+    except ValueError: continue
+    if m.get("type") == "assistant": calls.add(m["message"]["id"])
+    elif m.get("type") == "result": res = m
+# modelUsage is cumulative over the whole session; usage covers only the last turn, which undercounts
+# when a long agent-run is backgrounded and the session resumes with a second result (todo fix-2 run: 15k vs 109k).
+mu = list(res.get("modelUsage", {}).values())
+t = lambda k: sum(m.get(k, 0) for m in mu)
+u = {"input_tokens": t("inputTokens"), "cache_creation_input_tokens": t("cacheCreationInputTokens"),
+     "cache_read_input_tokens": t("cacheReadInputTokens"), "output_tokens": t("outputTokens")} if mu else res.get("usage", {})
+eq = u.get("input_tokens", 0) + 1.25 * u.get("cache_creation_input_tokens", 0) + 0.1 * u.get("cache_read_input_tokens", 0) + 5 * u.get("output_tokens", 0)
+print(res.get("result", "(no result: see the .err file next to the log)"))
+print(f"\nMANAGER {len(calls)} Claude calls | {eq/1000:.0f}k input-eq tokens ({u.get('output_tokens', 0)/1000:.1f}k written) | ${res.get('total_cost_usd', 0):.2f} | log {sys.argv[1]}")
+EOF
+exit $rc

@@ -26,6 +26,7 @@ calib() {
   echo "$(date -u +%Y-%m-%dT%H:%M:%SZ),$project,$ms,$me,$tok_total" >> "$LOG/calib.csv"
 }
 export PYTHONDONTWRITEBYTECODE=1
+[ -f "$HOME/.agent-kit/budget-off" ] && AGENT_BUDGET_OFF=1   # persistent override: the user turned every Go budget guard off; rm the file to restore
 [ "${AGENT_BUDGET_OFF:-}" = 1 ] && export AGENT_BUDGET_OFF   # route reads it too
 # Launch the worker in the background and poll its log every 2s; sets wrc. A log silent for STALL_IDLE seconds
 # while the budget says STOP is a provider rate-limit hang: abort. Otherwise it is a model still thinking (gtimeout is the hard limit).
@@ -98,6 +99,26 @@ for p in .agent/queue/ .agent/done/ .agent/failed/ .agent/logs/ /Library/ .DS_St
 done
 # Drop any blanket '.agent/' line from older runs so committed .agent files stay visible.
 grep -vx '.agent/' "$ex" > "$ex.tmp" 2>/dev/null; mv "$ex.tmp" "$ex"
+# --ship [--ref DIR]: the manager's whole hand-off in one call (each manager call re-reads ~45k of context):
+# commit the queued specs' PROTECT files and the project notes, run agent-contract-check, show the plan, then run.
+if [ "${1:-}" = --ship ]; then
+  ref=(); [ "${2:-}" = --ref ] && ref=(--ref "$3")
+  allow=$(sed -n 's/^PROTECT:[[:space:]]*//p' .agent/queue/*.md 2>/dev/null | tr ' ' '\n' | sed '/^$/d' | sort -u)
+  allow="$allow"$'\n'"AGENTS.md"$'\n'"CLAUDE.md"$'\n'".gitignore"$'\n'".agent/config"$'\n'".agent/STATE.md"$'\n'".agent/DECISIONS.md"
+  added=0
+  while IFS= read -r line; do
+    f=${line:3}; ok=0
+    while IFS= read -r a; do [ -n "$a" ] || continue; case "$f" in "$a"|"${a%/}"/*) ok=1; break;; esac; done <<< "$allow"
+    [ "$ok" = 1 ] && { g add -- "$f"; added=$((added+1)); }
+  done < <(g status --porcelain --untracked-files=all)
+  [ "$added" = 0 ] || { g commit -qm "agent: contract tests and notes for $(ls .agent/queue | sed 's/\.md$//' | tr '\n' ' ')"; echo "SHIP committed $added file(s): contract tests and notes"; }
+  [ -z "$(g status --porcelain)" ] || { echo "ERROR: uncommitted changes outside the specs' PROTECT paths:"; g status --porcelain | head -5; exit 2; }
+  cc=$(bash "$KIT/agent-contract-check" "${ref[@]}" 2>&1); ccrc=$?
+  printf '%s\n' "$cc" | grep -vE '^ *OK'
+  [ "$ccrc" = 0 ] || { echo "SHIP stopped: fix the PROBLEM lines, then run --ship again"; exit 2; }
+  bash "$KIT/agent-plan" | grep -E '^(BUDGET|RUN NOW|WARN|TOTAL)'
+  set -- --go
+fi
 [ -z "$(g status --porcelain)" ] || { echo "ERROR: uncommitted changes. Commit or stash first."; exit 2; }
 if [ "${1:-}" != --go ] && [ "${AGENT_RUN_GO:-}" != 1 ] && ! grep -qx 'AUTO=1' .agent/config 2>/dev/null; then
   bash "$KIT/agent-plan"; echo "Plan only. Run again with --go to start workers."; exit 0
@@ -156,6 +177,10 @@ for spec in .agent/queue/*.md; do
   retry=$(sed -n '/^# retry-with/,$p' "$MODELS" | tail -n +2 | grep -v '^[[:space:]]*#' | grep -v '^[[:space:]]*$' | head -n1)
   bash "$KIT/route" "$tspec" > "$specdir/$name.models"
   wt=600; [ "$diff" = easy ] && wt=300
+  # A test-writer (TOUCHES only test files) is easy to judge but slow to type: big test files timed out at 300 s
+  # in 5 of 8 Django tries. testre is agent-contract-check's test-file pattern.
+  tt=$(grep -m1 '^TOUCHES:' "$tspec" | sed 's/^TOUCHES: *//')
+  [ -n "$tt" ] && [ -z "$(printf '%s\n' $tt | grep -vE '(^|/)tests?/|(^|/)(test_[^/]*|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*)$')" ] && wt=600
   result=ESCALATED; retrypass=""; tries=0; used=""; hiddenfail=""; tried=""; rm -f .agent/INFEASIBLE
   while read -r model; do
     case "$model" in ''|'#'*) continue;; esac
@@ -264,6 +289,7 @@ for spec in .agent/queue/*.md; do
        [ -z "$hiddenfail" ] || echo "HIDDEN $name: the contract passed but hidden tests failed; read $HOME/.agent-kit/hidden/$(basename "$mroot")/$name.last.log";;
   esac
 done
+[ "$base0" = "$base" ] || { echo "COMMITS"; g log --oneline "$base0..$base" | sed 's/^/  /'; }
 bash "$KIT/ratio" "$base0" "$base" "$specdir" "$HOME/.agent-kit/hidden/$(basename "$mroot")"
 rm -rf "$specdir"
 calib

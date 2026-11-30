@@ -2,7 +2,7 @@
 # Test agent-kit/agent-plan: routing and token estimate per queued spec, read-only.
 set -u
 export LC_ALL=C
-real=$(cd "$(dirname "$0")/../.." && pwd)
+real=$(cd "$(dirname "$0")/../.." && pwd -P)
 plan="$real/agent-kit/agent-plan"
 unset OPENCODE_GO_KEY; export OPENCODE_DB=/nonexistent
 [ -f "$plan" ] || { echo "FAIL: missing $plan" >&2; exit 1; }
@@ -55,6 +55,16 @@ TOTAL first 48000 | max 53000
 BUDGET unknown (no key)' "$tmp/out" "plan per-project output"
 
 # hidden tests: a HIDDEN line whose dir is missing or empty warns; one with files does not
+# override: the plan must say OFF and run everything; a manager that sees STOP waits forever
+AGENT_BUDGET_OFF=1 AGENT_KIT="$kit" AGENT_KIT_LOG="$log" bash "$plan" 2>&1 | tail -2 > "$tmp/out"
+expect 'BUDGET OFF (AGENT_BUDGET_OFF=1 override)
+RUN NOW 01-x 02-y' "$tmp/out" "budget override in plan"
+mkdir -p "$HOME/.agent-kit" && touch "$HOME/.agent-kit/budget-off"
+AGENT_KIT="$kit" AGENT_KIT_LOG="$log" bash "$plan" 2>&1 | tail -2 > "$tmp/out"
+expect 'BUDGET OFF (AGENT_BUDGET_OFF=1 override)
+RUN NOW 01-x 02-y' "$tmp/out" "persistent budget-off file overrides the plan"
+rm "$HOME/.agent-kit/budget-off"
+
 rm .agent/queue/*.md
 printf 'DIFFICULTY: medium\nACCEPT: true\nHIDDEN: true\n' > .agent/queue/03-h.md
 printf 'DIFFICULTY: hard\nACCEPT: true\nHIDDEN: true\n' > .agent/queue/04-k.md

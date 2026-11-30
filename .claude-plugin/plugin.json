@@ -1,0 +1,7 @@
+{
+  "name": "agent-kit",
+  "description": "Claude plans, cheap OpenCode workers code, a judge they cannot touch decides.",
+  "version": "0.1.0",
+  "skills": "./skills/",
+  "hooks": "./agent-kit/hooks/hooks.json"
+}

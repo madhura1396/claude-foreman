@@ -4,7 +4,7 @@
 # Stub worker and judge; no model, network or real kit.
 set -u
 export LC_ALL=C
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/hidesc-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 fails=0
 check() { if [ "$2" = 0 ]; then echo "ok: $1"; else echo "FAIL: $1" >&2; fails=$((fails+1)); fi; }

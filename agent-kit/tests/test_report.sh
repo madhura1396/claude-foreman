@@ -7,7 +7,7 @@
 set -u
 export LC_ALL=C
 
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 report="$kit/report"
 
 if [ ! -f "$report" ]; then

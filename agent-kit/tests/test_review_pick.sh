@@ -6,7 +6,7 @@
 # switch, so no clone, no diff and no model call happens.
 set -u
 export LC_ALL=C
-real=$(cd "$(dirname "$0")/../.." && pwd)
+real=$(cd "$(dirname "$0")/../.." && pwd -P)
 review="$real/agent-kit/review"
 [ -f "$review" ] || { echo "FAIL: missing $review" >&2; exit 1; }
 

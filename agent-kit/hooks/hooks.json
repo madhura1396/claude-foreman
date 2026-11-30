@@ -1,0 +1,8 @@
+{
+  "hooks": {
+    "PreToolUse": [{ "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+      "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/agent-kit/hooks/block-edit\"" }] }],
+    "SessionStart": [{ "matcher": "startup|resume|clear",
+      "hooks": [{ "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/agent-kit/hooks/session-start\"" }] }]
+  }
+}

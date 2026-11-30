@@ -4,7 +4,7 @@
 # they only exist in the attempt. Local repo and bare mirror only; no model or network.
 set -u
 export LC_ALL=C
-real=$(cd "$(dirname "$0")/../.." && pwd)
+real=$(cd "$(dirname "$0")/../.." && pwd -P)
 judge="$real/agent-kit/judge"
 [ -f "$judge" ] || { echo "FAIL: missing $judge" >&2; exit 1; }
 

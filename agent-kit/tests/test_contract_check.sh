@@ -2,7 +2,7 @@
 # Test agent-contract-check on a fixture repo with no model and no network.
 set -u
 export LC_ALL=C
-real=$(cd "$(dirname "$0")/../.." && pwd)
+real=$(cd "$(dirname "$0")/../.." && pwd -P)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ccheck-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 fails=0
 check() { if [ "$2" = 0 ]; then echo "ok: $1"; else echo "FAIL: $1" >&2; fails=$((fails+1)); fi; }
@@ -53,6 +53,24 @@ has "$out" "PROBLEM 01-add: hidden tests fail on the reference"; check "special-
 out6=$(bash "$AGENT_KIT/agent-contract-check" --ref "$tmp/good" .agent/queue/06-later.md 2>&1)
 has "$out6" "OK 06-later: fails-now check skipped: lib.sh come from DEPENDS specs"; check "dependent spec: fails-now skipped, not a false problem ($out6)" $?
 has "$out6" "OK 06-later: contract passes on the reference"; check "dependent spec judged against the reference ($out6)" $?
+# Test-first: 10-impl's contract is written by the 09-tests worker, so with --ref only HIDDEN is judged
+printf 'tests\nACCEPT: test -f tests/check_sub.sh\nDIFFICULTY: easy\nTOUCHES: tests/check_sub.sh\n' > $q/09-tests.md
+printf 'impl\nACCEPT: sh tests/check_sub.sh\nHIDDEN: %s\nPROTECT: tests/check_sub.sh\nDIFFICULTY: medium\nDEPENDS: 09-tests\nTOUCHES: lib.sh\n' "$H" > $q/10-impl.md
+mkdir -p "$HOME/.agent-kit/hidden/calc/10-impl"; cp "$HOME/.agent-kit/hidden/calc/01-add/h.sh" "$HOME/.agent-kit/hidden/calc/10-impl/"
+out9=$(bash "$AGENT_KIT/agent-contract-check" --ref "$tmp/good" $q/09-tests.md $q/10-impl.md 2>&1); rc9=$?
+has "$out9" "OK 10-impl: hidden tests pass on the reference (contract not written yet)"; check "test-first spec: hidden judged alone ($out9)" $?
+[ "$rc9" = 0 ]; check "test-first queue has no problems ($out9)" $?
+out10=$(bash "$AGENT_KIT/agent-contract-check" --ref "$tmp/bad" $q/10-impl.md 2>&1)
+has "$out10" "PROBLEM 10-impl: hidden tests fail on the reference"; check "test-first spec: bad reference still caught" $?
+# Self-graded: a medium spec whose worker writes both tests and code
+printf 'self\nACCEPT: sh tests/check_add.sh\nHIDDEN: %s\nDIFFICULTY: medium\nTOUCHES: tests/check_new.sh lib.sh\n' "$H" > $q/11-self.md
+mkdir -p "$HOME/.agent-kit/hidden/calc/11-self"; cp "$HOME/.agent-kit/hidden/calc/01-add/h.sh" "$HOME/.agent-kit/hidden/calc/11-self/"
+out11=$(bash "$AGENT_KIT/agent-contract-check" $q/11-self.md 2>&1)
+has "$out11" "PROBLEM 11-self: TOUCHES has test files and code"; check "self-graded spec flagged ($out11)" $?
+printf 'RISK: low\n' >> $q/11-self.md
+out11=$(bash "$AGENT_KIT/agent-contract-check" $q/11-self.md 2>&1)
+has "$out11" "TOUCHES has test files and code"; [ $? != 0 ]; check "RISK: low spec may touch both" $?
+rm $q/11-self.md
 # Python module errors under --ref: a module the reference provides but the test cannot import
 # (script under tests/ without PYTHONPATH=.) is a PROBLEM; one it does not provide is not checked.
 printf 'from mymod import f\nassert f() == 1\n' > tests/test_mymod.py

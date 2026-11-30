@@ -19,7 +19,7 @@ g() { git -c core.hooksPath=/dev/null "$@"; }
 [ -z "$(g status --porcelain -- . ':!.agent')" ] || { echo "ERROR: commit the contract tests first (judge uses HEAD)"; exit 2; }
 mroot="$(cd "$(g rev-parse --path-format=absolute --git-common-dir)/.." && pwd -P)"
 project=$(basename "$mroot")
-tmp=$(mktemp -d "$HOME/.agent-kit/tmp/ccheck.XXXXXXXX") || exit 1
+tmp=$(mkdir -p "$HOME/.agent-kit/tmp" && mktemp -d "$HOME/.agent-kit/tmp/ccheck.XXXXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT
 mirror="$tmp/$project-00000000.git"   # agent-run mirror naming, so the judge finds hidden/<project>/
 g clone -q --bare "$(g rev-parse --show-toplevel)" "$mirror" 2>/dev/null || { echo "ERROR: cannot make temp mirror"; exit 1; }
@@ -44,6 +44,13 @@ for spec in "${specs[@]}"; do
     [ -n "$(ls -A "$hdir" 2>/dev/null)" ] || say PROBLEM "HIDDEN set but $hdir is missing or empty"
   elif [ "$diff" != easy ]; then
     say PROBLEM "$diff spec without HIDDEN tests"
+  fi
+  # Self-graded: the worker writes the tests and the code they check (Django form rendering: its deprecation tests
+  # passed, the warning was never raised). Split it: a test-writer spec, then the code spec protecting its tests.
+  t=$(field TOUCHES "$spec"); tre='(^|/)tests?/|(^|/)(test_[^/]*|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*)$'
+  if [ "$diff" != easy ] && ! grep -qE '^RISK:[[:space:]]*low' "$spec" \
+     && [ -n "$(printf '%s\n' $t | grep -E "$tre")" ] && [ -n "$(printf '%s\n' $t | grep -vE "$tre" | sed '/^$/d')" ]; then
+    say PROBLEM "TOUCHES has test files and code: the worker would grade its own work; split it into a test-writer spec and a code spec that PROTECTs those tests"
   fi
   # PROTECT paths must exist when the spec runs: at HEAD, or created by a spec it DEPENDS on.
   created=""
@@ -72,12 +79,22 @@ for spec in "${specs[@]}"; do
       say PROBLEM "ACCEPT needs module $mod, which is not in the repo or TOUCHES; agent-run would SKIP it (add TOUCHES: $mod.py)"
     else say OK "ACCEPT fails now: $(grep -v '^judge: trusted' "$tmp/err" | tail -n 2 | head -n1 | sed 's/^judge: //')"; fi
   fi
-  if [ -n "$ref" ]; then
+  testre='(^|/)tests?/[^/]+\.[a-z]+$|(^|/)(test_[^/]*|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*)$'   # agent-run's test-file pattern
+  t=$(field TOUCHES "$spec")
+  if [ -n "$ref" ] && [ -n "$t" ] && [ -z "$(printf '%s\n' $t | grep -vE "$testre")" ]; then
+    say OK "test-writer spec (TOUCHES only tests); not checked against the reference"
+  elif [ -n "$ref" ]; then
     # Base is the reference commit too, so paths that DEPENDS specs create exist and PROTECT
     # restores them; contract tests come from HEAD unless the reference dir overrides them.
-    v=$(judge "$spec" "$refc" "$refc")
+    jspec=$spec; unwritten=""
+    for p in $later; do [ -e "$ref/$p" ] || unwritten=1; done
+    if [ -n "$unwritten" ]; then   # a DEPENDS spec writes a PROTECT file (a test-writer's contract) and the reference lacks it: check HIDDEN alone
+      jspec="$tmp/$name.md"; grep -vE '^(ACCEPT|PROTECT):' "$spec" > "$jspec"; echo 'ACCEPT: true' >> "$jspec"
+    fi
+    v=$(judge "$jspec" "$refc" "$refc")
     if [ "$v" = PASS ]; then
-      if [ -n "$(field HIDDEN "$spec")" ]; then say OK "contract and hidden tests pass on the reference"; else say OK "contract passes on the reference"; fi
+      if [ -n "$unwritten" ]; then say OK "hidden tests pass on the reference (contract not written yet)"
+      elif [ -n "$(field HIDDEN "$spec")" ]; then say OK "contract and hidden tests pass on the reference"; else say OK "contract passes on the reference"; fi
     elif grep -q 'hidden check failed' "$tmp/err"; then say PROBLEM "hidden tests fail on the reference; see $HOME/.agent-kit/hidden/$project/$name.last.log"
     elif mod=$(sed -n "s/.*No module named '\([^'.]*\).*/\1/p" "$tmp/err" | head -n1) && [ -n "$mod" ]; then
       # The reference covers one subtle function, not every spec; only a module it provides is a real failure.

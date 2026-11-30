@@ -2,7 +2,7 @@
 # Test agent-kit/report with RETRY-PASS, TIMEOUT, STALL and 8-field rows.
 set -u
 export LC_ALL=C
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/report-results.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 cat > "$tmp/stats.csv" <<'EOT'

@@ -2,7 +2,7 @@
 # Test agent-kit/route: cost-per-success ordering and the escalation cut; no network.
 set -u
 export LC_ALL=C
-real=$(cd "$(dirname "$0")/../.." && pwd)
+real=$(cd "$(dirname "$0")/../.." && pwd -P)
 route="$real/agent-kit/route"
 unset OPENCODE_GO_KEY; export OPENCODE_DB=/nonexistent
 [ -f "$route" ] || { echo "FAIL: missing $route" >&2; exit 1; }

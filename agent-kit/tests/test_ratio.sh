@@ -1,7 +1,7 @@
 #!/bin/bash
 # Test ratio: worker bytes from the run's diff, Claude bytes from specs, protected tests, hidden dirs.
 set -u
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ratio-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 r="$tmp/r"; mkdir -p "$r/tests" "$tmp/specs" "$tmp/hidden/01-a"; cd "$r"; git init -q
 c() { git -c user.name=t -c user.email=t@t commit -qm "$1"; }

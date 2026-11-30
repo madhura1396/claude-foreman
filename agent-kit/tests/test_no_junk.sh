@@ -4,7 +4,7 @@
 # already-tracked files still commit. Stub worker and judge; no model or network.
 set -u
 export LC_ALL=C
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/no-junk-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 export GIT_CEILING_DIRECTORIES="$tmp"

@@ -2,7 +2,7 @@
 # Test agent-kit/budget with fixture JSON; never touches the network or the real key.
 set -u
 export LC_ALL=C
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/budget-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 unset OPENCODE_GO_KEY

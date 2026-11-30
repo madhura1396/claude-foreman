@@ -161,8 +161,14 @@ if [ "$protected_test" = 1 ]; then
   [ "$(grep -m1 '^DIFFICULTY:' "$spec" | sed 's/^DIFFICULTY://' | tr -d '[:space:]')" = easy ] && skip=1
   [ -n "$hidden" ] && skip=2   # reaching here means the hidden check passed
 fi
+# A test-writer attempt (every changed path is a test file): the reviewer cannot see the spec the tests
+# come from and rejected honest work twice (todo fix-2 run); the next spec's hidden tests guard it.
+changed=$(g diff --name-only "$base" "$attempt" 2>/dev/null)
+[ -n "$changed" ] && [ -z "$(printf '%s\n' "$changed" | grep -vE '(^|/)tests?/|(^|/)(test_[^/]*|[^/]*_test\.[^/]*|[^/]*\.test\.[^/]*)$')" ] && skip=3
 if [ "${REVIEW:-0}" = 1 ] && [ "$skip" = 2 ]; then
   echo "judge: review skipped (protected contract and hidden tests passed)" >&2
+elif [ "${REVIEW:-0}" = 1 ] && [ "$skip" = 3 ]; then
+  echo "judge: review skipped (test-writer: only test files changed)" >&2
 elif [ "${REVIEW:-0}" = 1 ] && [ "$skip" = 1 ]; then
   echo "judge: review skipped (easy spec with protected test)" >&2
 elif [ "${REVIEW:-0}" = 1 ] && [ "$base" = "$attempt" ]; then

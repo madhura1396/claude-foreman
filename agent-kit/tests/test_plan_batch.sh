@@ -2,12 +2,13 @@
 # Test agent-plan batching lines (BUDGET, EST, RUN NOW) with fixture usage JSON; no network.
 set -u
 export LC_ALL=C
-real=$(cd "$(dirname "$0")/../.." && pwd)
+real=$(cd "$(dirname "$0")/../.." && pwd -P)
 plan="$real/agent-kit/agent-plan"
 unset OPENCODE_GO_KEY; export OPENCODE_DB=/nonexistent
 [ -f "$plan" ] || { echo "FAIL: missing $plan" >&2; exit 1; }
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/planbatch-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+export HOME="$tmp/home"; mkdir -p "$HOME"; unset AGENT_BUDGET_OFF   # the real ~/.agent-kit/budget-off would hide the verdicts under test
 kit="$tmp/kit"; log="$tmp/log"; repo="$tmp/repo"; mkdir -p "$kit" "$log" "$repo"
 printf '%s\n' m/a m/b '# hard-from' m/c '# retry-with' m/r > "$kit/models.txt"
 cp "$real/agent-kit/budget" "$kit/budget"

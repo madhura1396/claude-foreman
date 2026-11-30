@@ -3,7 +3,7 @@
 # agent-plan inside a worktree uses the main repo's stats rows.
 set -u
 export LC_ALL=C
-kit=$(cd "$(dirname "$0")/.." && pwd)
+kit=$(cd "$(dirname "$0")/.." && pwd -P)  # -P: cp -R of a symlinked kit would copy the link, and stubs would overwrite the real kit
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/pname-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 unset AGENT_PROJECT OPENCODE_GO_KEY; export OPENCODE_DB=/nonexistent HOME="$tmp/home"; mkdir -p "$HOME"
 k="$tmp/kit"; mkdir -p "$k" "$tmp/log"; printf '%s\n' m/a '# retry-with' m/r > "$k/models.txt"

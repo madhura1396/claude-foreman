@@ -61,7 +61,7 @@ import json, os
 p = ".claude/settings.json"
 allow = [f"Bash(bash ~/agent-kit/{c}:*)" for c in (
     "agent-run", "agent-run-par", "agent-run-snap", "agent-plan", "agent-ask",
-    "agent-contract-check", "agent-requeue", "agent-mark", "report")]
+    "agent-contract-check", "agent-requeue", "agent-mark", "agent-manager", "report")]
 allow += [f"Bash(git {c}:*)" for c in (
     "status", "log", "diff", "show", "add", "commit", "branch", "switch -c", "checkout -b")]
 allow += [f"Bash({c}:*)" for c in ("ls", "cat", "grep", "head", "tail", "wc")]   # read-only

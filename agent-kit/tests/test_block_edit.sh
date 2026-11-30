@@ -1,7 +1,7 @@
 #!/bin/bash
 # Test agent-kit/hooks/block-edit: which Edit/Write paths Claude may touch directly.
 set -u
-real=$(cd "$(dirname "$0")/../.." && pwd)
+real=$(cd "$(dirname "$0")/../.." && pwd -P)
 hook="$real/agent-kit/hooks/block-edit"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/block-edit-test.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
 export HOME="$tmp/home"; unset AGENT_KIT_ALLOW_EDIT
